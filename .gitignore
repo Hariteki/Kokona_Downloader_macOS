@@ -1,0 +1,20 @@
+# 构建与打包产物
+dist/
+release/
+.build/
+.swiftpm/
+artifacts/
+*.log
+_tmp_*
+*.tmp
+
+# 扩展打包产物（私钥不能提交）
+extension.crx
+extension.pem
+
+# 本地文件与工具缓存
+.DS_Store
+.screenshots/
+.workbuddy/
+.trae-html-share-packages/
+/design/

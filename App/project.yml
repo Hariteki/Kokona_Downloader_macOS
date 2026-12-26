@@ -1,0 +1,89 @@
+name: KokonaDownloader
+options:
+  bundleIdPrefix: com.kokona
+  deploymentTarget:
+    macOS: "13.0"
+  xcodeVersion: "27.0"
+  createIntermediateGroups: true
+packages:
+  KokonaCore:
+    path: ..
+targets:
+  KokonaDownloader:
+    type: application
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      # 显式列出源码子目录（避免 xcodegen 新版本对 path: . 生成的根组变成孤儿组导致 Xcode 找不到文件）
+      - path: AppDelegate.swift
+      - path: AppState.swift
+      - path: KokonaDownloaderApp.swift
+      - path: Services
+      - path: Views
+      - path: Resources
+        excludes:
+          - Info.plist
+      - path: ../Sources/KokonaCore/App/SnapshotRefreshCoordinator.swift
+      - path: ../Sources/KokonaCore/App/OpenURLHandoff.swift
+      - path: ../Sources/KokonaCore/Settings/LogSanitizer.swift
+    postBuildScripts:
+      - name: Bundle aria2 (with dylibs and licenses)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/aria2"
+          SRC="${SRCROOT}/../vendor/aria2"
+          rm -rf "${DEST}"
+          mkdir -p "${DEST}/lib"
+          cp "${SRC}/aria2c" "${DEST}/aria2c"
+          cp "${SRC}/lib/"*.dylib "${DEST}/lib/"
+          cp -R "${SRC}/lib/ossl-modules" "${DEST}/lib/"
+          cp "${SRC}/COPYING" "${DEST}/COPYING"
+          cp "${SRC}/README.md" "${DEST}/README.md"
+          if [ -f "${SRC}/LICENSE.OpenSSL" ]; then cp "${SRC}/LICENSE.OpenSSL" "${DEST}/LICENSE.OpenSSL"; fi
+          chmod +x "${DEST}/aria2c"
+      - name: Sign bundled aria2
+        basedOnDependencyAnalysis: false
+        script: |
+          DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/aria2"
+          if [ -d "${DEST}" ]; then
+            IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+            if [ -z "${IDENTITY}" ]; then IDENTITY="-"; fi
+            codesign --force --sign "${IDENTITY}" --timestamp=none "${DEST}/lib/"*.dylib "${DEST}/lib/ossl-modules/"*.dylib "${DEST}/aria2c" 2>/dev/null || true
+          fi
+    dependencies:
+      - package: KokonaCore
+        product: KokonaCore
+      - sdk: ServiceManagement.framework
+      - sdk: UserNotifications.framework
+      - sdk: AppKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kokona.KokonaDownloader
+        PRODUCT_NAME: KokonaDownloader
+        MARKETING_VERSION: 1.0.3
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Resources/Info.plist
+        SWIFT_VERSION: 5.0
+        MACOSX_DEPLOYMENT_TARGET: 13.0
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        DEAD_CODE_STRIPPING: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+schemes:
+  KokonaDownloader:
+    build:
+      targets:
+        KokonaDownloader: all
+    run:
+      config: Debug
+    test:
+      config: Debug

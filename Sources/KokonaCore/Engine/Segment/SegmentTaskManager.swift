@@ -1,0 +1,785 @@
+import Foundation
+
+/// 内置分段引擎的任务池：把分段下载器包装成 DownloadEngine 认识的任务信息，gid 统一带固定前缀。
+/// 只接管 HTTP/HTTPS/FTP；BT/磁力仍走 aria2。
+public final class SegmentTaskManager: @unchecked Sendable {
+    private final class Entry: @unchecked Sendable {
+        var gid: String
+        var info: DownloadTaskInfo
+        var downloader: SegmentHttpDownloader?
+        var cts: CancellationToken?
+        /// 已被 remove 摘除（在任务池的锁内读写）：start() 见到即放弃启动。
+        var removed = false
+        /// runner 单独用一把小锁：remove 要无锁读它，而赋值发生在 start() 的另一临界区。
+        private let runnerLock = NSLock()
+        private var runnerStorage: Task<Void, Never>?
+
+        func getRunner() -> Task<Void, Never>? {
+            runnerLock.lock(); defer { runnerLock.unlock() }
+            return runnerStorage
+        }
+
+        func setRunner(_ runner: Task<Void, Never>?) {
+            runnerLock.lock(); defer { runnerLock.unlock() }
+            runnerStorage = runner
+        }
+
+        var state: SegmentTaskState = .waiting
+        var speed: Int64 = 0
+        var connections: Int = 0
+        var completed: Int64 = 0
+        var total: Int64 = 0
+        var taskLimit: Int64 = 0
+        var error: String?
+        var headers: [String]?
+        var req: NewTaskRequest
+        /// 本任务真正落盘的目标文件（改名成功后才有值）；删除任务只能删它，不能按 info.filePath 删。
+        var ownedTargetPath: String?
+
+        init(gid: String, info: DownloadTaskInfo, req: NewTaskRequest, headers: [String]?) {
+            self.gid = gid
+            self.info = info
+            self.req = req
+            self.headers = headers
+        }
+    }
+
+    private var tasks: [String: Entry] = [:]
+    private var pending: [String] = []
+    /// 已认领启动、尚未进入 start() 的票据（锁内访问）。
+    /// 以票据对象身份判有效：pause / pauseAll 移除即作废，避免同 gid 重新认领后旧认领误生效。
+    private var starting: [String: StartTicket] = [:]
+    /// dispose 闸门：置位后不再接受任何新启动。
+    private var disposing = false
+    private let lock = NSLock()
+
+    private final class StartTicket: @unchecked Sendable {
+        let entry: Entry
+        init(_ entry: Entry) { self.entry = entry }
+    }
+
+    private func locked(_ body: () -> Void) {
+        lock.lock()
+        body()
+        lock.unlock()
+    }
+
+    private let defaultDir: String
+    private var defaultConnections: Int
+    private let log: (@Sendable (String) -> Void)?
+    private let partsDir: String
+    private var globalLimit: Int64 = 0
+    private var maxConcurrent: Int
+    private let http2: Bool
+    private var defaultDirOverride: String?
+
+    public init(defaultDir: String, defaultConnections: Int, log: (@Sendable (String) -> Void)? = nil,
+                maxConcurrent: Int = 3, partsDir: String? = nil, http2: Bool = false) {
+        self.defaultDir = defaultDir
+        self.defaultConnections = defaultConnections
+        self.log = log.map { LogSanitizer.wrapSink($0) }
+        self.maxConcurrent = max(1, maxConcurrent)
+        self.partsDir = partsDir ?? defaultDir
+        self.http2 = http2
+    }
+
+    public static func handles(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("ftp://")
+    }
+
+    public static func isSegmentGid(_ gid: String) -> Bool { gid.hasPrefix("seg-") }
+
+    /// 设置全局限速，按当前活动任务数平分。
+    public func setGlobalLimit(bytesPerSecond: Int64) {
+        lock.lock()
+        globalLimit = max(0, bytesPerSecond)
+        lock.unlock()
+        applyFairShare()
+    }
+
+    /// 设置单任务限速：与全局平分取较小值，并写回任务信息。
+    public func setTaskLimit(_ gid: String, bytesPerSecond: Int64) {
+        lock.lock()
+        guard let e = tasks[gid] else { lock.unlock(); return }
+        let v = max(0, bytesPerSecond)
+        e.taskLimit = v
+        e.info.speedLimit = v
+        lock.unlock()
+        applyFairShare()
+    }
+
+    public func setMaxConcurrent(_ value: Int) {
+        lock.lock()
+        maxConcurrent = max(1, value)
+        lock.unlock()
+        pumpQueue()
+    }
+
+    public func updateDefaults(dir: String? = nil, connections: Int? = nil) {
+        lock.lock()
+        if let dir, !dir.isEmpty { defaultDirOverride = dir }
+        if let connections, connections > 0 { defaultConnections = connections }
+        lock.unlock()
+    }
+
+    private func applyFairShare() {
+        lock.lock()
+        let active = tasks.values.filter { $0.state == .active }
+        let global = globalLimit
+        let share = global > 0 ? global / Int64(max(1, active.count)) : 0
+        for e in active {
+            let limit = e.taskLimit > 0 ? (share > 0 ? min(e.taskLimit, share) : e.taskLimit) : share
+            e.downloader?.updateLimit(bytesPerSecond: limit)
+        }
+        lock.unlock()
+    }
+
+    private func effectiveLimit(_ e: Entry) -> Int64 {
+        lock.lock()
+        let global = globalLimit
+        let active = max(1, tasks.values.filter { $0.state == .active }.count)
+        let share = global > 0 ? global / Int64(active) : 0
+        let tl = e.taskLimit
+        lock.unlock()
+        return tl > 0 ? (share > 0 ? min(tl, share) : tl) : share
+    }
+
+    public func currentLimit(for gid: String) -> Int64? {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = tasks[gid] else { return nil }
+        let active = max(1, tasks.values.filter { $0.state == .active }.count)
+        let share = globalLimit > 0 ? globalLimit / Int64(active) : 0
+        if e.taskLimit > 0 { return share > 0 ? min(e.taskLimit, share) : e.taskLimit }
+        return share
+    }
+
+    private func activeCountLocked() -> Int {
+        // 已认领但还没 start 的任务也占并发槽位：旧 runner 收尾可能把状态写回 paused，只看 state 会超额。
+        tasks.values.filter { $0.state == .active || starting[$0.gid] != nil }.count
+    }
+
+    /// 调用方须持锁：容量足够就把任务占位为 active。占位与容量判定在同一临界区，真实启动放在解锁后。
+    private func reserveActiveLocked(_ e: Entry) -> Bool {
+        guard activeCountLocked() < maxConcurrent else { return false }
+        e.state = .active
+        e.info.state = .active
+        return true
+    }
+
+    /// 锁内认领启动：原子检查身份、状态、容量并登记票据，保证并发 resume 只有一个成功。
+    /// queueIfFull 为真时容量不足转排队，否则放弃。
+    private func claimStart(_ gid: String, queueIfFull: Bool = false) -> StartTicket? {
+        lock.lock(); defer { lock.unlock() }
+        guard !disposing else { return nil }
+        guard let e = tasks[gid] else { return nil }
+        // 已在启动中：直接跳过，别动它的状态。
+        guard starting[gid] == nil else { return nil }
+        guard e.state == .paused || e.state == .failed else { return nil }
+        if reserveActiveLocked(e) {
+            let ticket = StartTicket(e)
+            starting[gid] = ticket
+            return ticket
+        }
+        guard queueIfFull else { return nil }
+        e.state = .waiting
+        e.info.state = .waiting
+        if !pending.contains(gid) { pending.append(gid) }
+        return nil
+    }
+
+    /// 认领提交点：票据仍是当前认领、entry 仍在池中才有效，有效则清票据并把状态复位为 active。
+    /// 旧 runner 退出时可能把状态写回 paused，所以看票据是否被作废，而不是看 state。
+    private func finishClaim(_ gid: String, _ ticket: StartTicket) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard starting[gid] === ticket else { return false }
+        starting.removeValue(forKey: gid)
+        guard tasks[gid] === ticket.entry else { return false }
+        ticket.entry.state = .active
+        ticket.entry.info.state = .active
+        return true
+    }
+
+    /// 添加任务：超出并发上限时排队。
+    public func add(_ gid: String, taskNumber: Int64, req: NewTaskRequest) -> DownloadTaskInfo {
+        let url = req.urls.first ?? ""
+        var info = DownloadTaskInfo()
+        info.gid = gid
+        info.taskNumber = taskNumber
+        info.name = req.fileName ?? SegmentHttpDownloader.guessName(url)
+        info.dir = req.directory ?? defaultDirOverride ?? defaultDir
+        info.urls = req.urls
+        info.referer = req.referer
+        info.state = .waiting
+        info.addedAt = Date()
+        info.isBt = false
+        info.split = req.connections > 0 ? req.connections : defaultConnections
+        info.speedLimit = max(0, req.speedLimit)
+        let entry = Entry(gid: gid, info: info, req: req, headers: req.headers)
+        entry.taskLimit = max(0, req.speedLimit)
+        lock.lock()
+        tasks[gid] = entry
+        // 正在销毁：不占位也不排队，置 paused 后照常返回信息。
+        let blocked = disposing
+        if blocked {
+            entry.state = .paused
+            entry.info.state = .paused
+        }
+        let reserved = !blocked && reserveActiveLocked(entry)
+        if !reserved && !blocked {
+            entry.state = .waiting
+            entry.info.state = .waiting
+            pending.append(gid)
+        }
+        let activeNow = activeCountLocked()
+        let limit = maxConcurrent
+        lock.unlock()
+        if reserved {
+            start(entry, req)
+        } else if blocked {
+            log?("[seg] \(gid) 引擎正在销毁，不启动")
+        } else {
+            log?("[seg] \(gid) 排队中（当前活动 \(activeNow)/\(limit)）")
+        }
+        lock.lock()
+        let result = copyInfoLocked(entry)
+        lock.unlock()
+        return result
+    }
+
+    /// 调用方须持锁；返回拷贝，不能把 Entry.info 的引用直接发出去。
+    private func copyInfoLocked(_ e: Entry) -> DownloadTaskInfo {
+        let copy = e.info.copy()
+        copy.totalLength = e.total
+        copy.completedLength = e.completed
+        copy.downloadSpeed = e.speed
+        copy.connections = e.connections
+        return copy
+    }
+
+    private func start(_ entry: Entry, _ req: NewTaskRequest) {
+        // 从校验、登记 downloader 到登记 runner 都在同一临界区：
+        // dispose 要么先落下（直接放弃启动），要么之后能看到 runner 并等它退出，避免 fd 泄漏。
+        let limit = effectiveLimit(entry)
+        let ct = CancellationToken()
+        let downloader = SegmentHttpDownloader(log: log)
+        downloader.updateLimit(bytesPerSecond: limit)
+
+        lock.lock()
+        // 锁内复查：已被 remove 或状态不再是 active 就放弃启动（容量判定已在锁内做过）。
+        let startable = !disposing && !entry.removed && tasks[entry.gid] === entry && entry.state == .active
+        guard startable else {
+            lock.unlock()
+            downloader.dispose()
+            return
+        }
+        entry.cts?.cancel()
+        let existingHeaders = entry.headers
+        // 恢复时调用方可能只给精简请求：其余参数用原 req 补齐；urls/directory/fileName 以调用方为准，避免找回已过滤的临时端点名。
+        let mergedReq = SegmentTaskManager.mergedRequest(incoming: req, saved: entry.req)
+        entry.cts = ct
+        entry.downloader = downloader
+        entry.req = mergedReq
+        entry.ownedTargetPath = nil
+        if entry.headers == nil { entry.headers = mergedReq.headers }
+        entry.state = .active
+        entry.info.state = .active
+
+        var opts = SegmentDownloadOptions(url: mergedReq.urls.first ?? "", directory: mergedReq.directory ?? defaultDirOverride ?? defaultDir)
+        opts.mirrors = mergedReq.urls.count > 1 ? Array(mergedReq.urls.dropFirst()) : nil
+        opts.fileName = mergedReq.fileName
+        opts.fileNameIsExplicit = mergedReq.fileNameIsExplicit
+        opts.maxConnections = mergedReq.connections > 0 ? mergedReq.connections : defaultConnections
+        opts.referer = mergedReq.referer
+        opts.speedLimit = limit
+        opts.partsDirectory = partsDir
+        opts.partKey = entry.gid
+        opts.overwriteTarget = mergedReq.allowOverwriteExisting
+        opts.requestVersion = http2 ? "2.0" : nil
+        opts.headers = mergedReq.headers ?? existingHeaders
+        let entryRef = entry
+
+        // 多个 worker 并发回调进度，Entry 的读写都必须在锁内，否则并发写 String? 会触发释放竞态崩溃。
+        let progress: @Sendable (SegmentProgress) -> Void = { [weak self] p in
+            guard let self else { return }
+            self.locked {
+                let entry = entryRef
+                entry.total = p.totalLength
+                entry.completed = p.completedLength
+                entry.speed = p.speed
+                entry.connections = p.connections
+                // 进度要同步写进 info：界面读的是它
+                entry.info.totalLength = p.totalLength
+                entry.info.completedLength = p.completedLength
+                entry.info.downloadSpeed = p.speed
+                entry.info.connections = p.connections
+                entry.info.filePath = p.filePath
+                if let fp = p.filePath, !fp.isEmpty {
+                    entry.info.name = (fp as NSString).lastPathComponent
+                }
+            }
+        }
+
+        let runner = Task { [weak self] () async -> Void in
+            guard let self else {
+                downloader.dispose()
+                return
+            }
+            do {
+                let result = try await downloader.download(opts, progress: progress, ct: ct)
+                // 终态要以返回值为准写回 entry 字段：snapshot() 会用 entry 覆盖 info，只写 info 会被旧进度盖掉。
+                self.locked {
+                    entry.total = result.totalLength
+                    entry.completed = result.completedLength
+                    entry.speed = 0
+                    entry.connections = 0
+                    entry.state = .completed
+                    entry.info.state = .completed
+                    entry.info.finishedAt = Date()
+                    entry.ownedTargetPath = result.filePath
+                    entry.info.filePath = result.filePath
+                    entry.info.totalLength = result.totalLength
+                    entry.info.completedLength = result.completedLength
+                    entry.info.downloadSpeed = 0
+                    entry.info.connections = 0
+                    if let fp = result.filePath, !fp.isEmpty {
+                        entry.info.name = (fp as NSString).lastPathComponent
+                    }
+                }
+            } catch KokonaError.cancelled {
+                self.locked {
+                    self.syncInfoFromEntryLocked(entry)
+                    // 暂停后马上恢复时新票据仍有效：旧 runner 不能把状态写回 paused，否则会突破并发上限。
+                    if self.starting[entry.gid] == nil {
+                        entry.state = .paused
+                        entry.info.state = .paused
+                    }
+                }
+            } catch {
+                self.locked {
+                    self.syncInfoFromEntryLocked(entry)
+                    entry.state = .failed
+                    entry.info.state = .failed
+                    entry.error = error.localizedDescription
+                    entry.info.errorMessage = error.localizedDescription
+                    entry.info.errorCode = 1
+                }
+                log?("[seg] 任务 \(entry.gid) 失败: \(error.localizedDescription)")
+            }
+            self.locked {
+                entry.speed = 0
+                entry.connections = 0
+            }
+            downloader.dispose()
+            self.pumpQueue()
+            self.applyFairShare()
+        }
+        entry.setRunner(runner)
+        lock.unlock()
+        applyFairShare()
+    }
+
+    private func syncInfoFromEntryLocked(_ e: Entry) {
+        e.info.totalLength = e.total
+        e.info.completedLength = e.completed
+        e.info.downloadSpeed = e.speed
+        e.info.connections = e.connections
+        if let fp = e.info.filePath, !fp.isEmpty {
+            e.info.name = (fp as NSString).lastPathComponent
+        }
+    }
+
+    /// 有任务结束时补位：判定与占位在锁内完成，启动放锁外，避免多个 runner 同时补位时超限。
+    private func pumpQueue() {
+        var toStart: [(Entry, NewTaskRequest)] = []
+        lock.lock()
+        guard !disposing else { lock.unlock(); return }
+        while activeCountLocked() < maxConcurrent, !pending.isEmpty {
+            let gid = pending.removeFirst()
+            guard let e = tasks[gid], e.state == .waiting else { continue }
+            guard reserveActiveLocked(e) else { break }
+            toStart.append((e, e.req))
+        }
+        lock.unlock()
+        for (e, req) in toStart { start(e, req) }
+    }
+
+    public func snapshot() -> [DownloadTaskInfo] {
+        lock.lock(); defer { lock.unlock() }
+        return tasks.values.map { copyInfoLocked($0) }
+    }
+
+    public var totalSpeed: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return tasks.values.reduce(0) { $0 + $1.speed }
+    }
+
+    public func contains(_ gid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return tasks[gid] != nil
+    }
+
+    public func get(_ gid: String) -> DownloadTaskInfo? {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = tasks[gid] else { return nil }
+        return copyInfoLocked(e)
+    }
+
+    public func pause(_ gid: String) {
+        lock.lock()
+        guard let e = tasks[gid] else { lock.unlock(); return }
+        if e.state == .waiting {
+            // 排队中的任务暂停时要移出 pending，否则之后还会被自动启动
+            pending.removeAll { $0 == gid }
+            e.state = .paused
+            e.info.state = .paused
+            lock.unlock()
+            return
+        }
+        guard e.state == .active else { lock.unlock(); return }
+        e.cts?.cancel()
+        // 立刻落 paused 并作废未完成的启动认领，这样紧接着的 resume 能认领成功。
+        starting.removeValue(forKey: gid)
+        e.state = .paused
+        e.info.state = .paused
+        lock.unlock()
+    }
+
+    /// 暂停全部（含排队中的，否则别的任务结束时会把它拉起来）。
+    public func pauseAll() -> Int {
+        lock.lock()
+        var n = 0
+        pending.removeAll()
+        for e in tasks.values {
+            if e.state == .waiting {
+                e.state = .paused
+                e.info.state = .paused
+                n += 1
+            }
+        }
+        for e in tasks.values where e.state == .active {
+            e.cts?.cancel()
+            e.state = .paused
+            e.info.state = .paused
+            n += 1
+        }
+        // 票据一并作废，让进行中的 resume 放弃启动
+        starting.removeAll()
+        lock.unlock()
+        return n
+    }
+
+    /// 继续全部暂停任务，超出并发上限的排队；返回实际启动数。
+    public func resumeAll() async -> Int {
+        let paused = pausedEntries()
+        var n = 0
+        for e in paused {
+            // 容量不足时转排队；已在启动中的跳过
+            guard let ticket = claimStart(e.gid, queueIfFull: true) else { continue }
+            if await startClaimed(ticket, ticket.entry.req) { n += 1 }
+        }
+        if n > 0 { log?("[seg] 继续全部：启动 \(n) 个任务") }
+        return n
+    }
+
+    private func pausedEntries() -> [Entry] {
+        lock.lock(); defer { lock.unlock() }
+        return tasks.values.filter { $0.state == .paused }
+    }
+
+    /// 认领成功后的启动流程：先等上一个 runner 退出（它还握着 .kdpart），再提交认领并启动。
+    private func startClaimed(_ ticket: StartTicket, _ req: NewTaskRequest) async -> Bool {
+        await settleRunner(ticket.entry)
+        guard finishClaim(ticket.entry.gid, ticket) else { return false }
+        start(ticket.entry, req)
+        return true
+    }
+
+    public func resume(_ gid: String, req: NewTaskRequest) async -> Bool {
+        guard let ticket = claimStart(gid) else { return false }
+        return await startClaimed(ticket, req)
+    }
+
+    /// 合并恢复请求与保存的请求：urls/directory/fileName 以调用方为准，其余参数未给出时保留原值。
+    private static func mergedRequest(incoming: NewTaskRequest, saved: NewTaskRequest) -> NewTaskRequest {
+        var merged = saved
+        if !incoming.urls.isEmpty { merged.urls = incoming.urls }
+        if let dir = incoming.directory, !dir.trimmingCharacters(in: .whitespaces).isEmpty {
+            merged.directory = dir
+        }
+        merged.fileName = incoming.fileName
+        merged.fileNameIsExplicit = incoming.fileNameIsExplicit
+        if incoming.connections > 0 { merged.connections = incoming.connections }
+        if incoming.speedLimit > 0 { merged.speedLimit = incoming.speedLimit }
+        if let referer = incoming.referer, !referer.isEmpty { merged.referer = referer }
+        if let headers = incoming.headers, !headers.isEmpty { merged.headers = headers }
+        if let extra = incoming.extraOptions, !extra.isEmpty { merged.extraOptions = extra }
+        if incoming.allowOverwriteExisting { merged.allowOverwriteExisting = true }
+        return merged
+    }
+
+    func currentRequest(for gid: String) -> NewTaskRequest? {
+        lock.lock(); defer { lock.unlock() }
+        return tasks[gid]?.req
+    }
+
+    private func settleRunner(_ e: Entry) async {
+        e.cts?.cancel()
+        guard let r = e.getRunner() else { return }
+        _ = await r.value
+    }
+
+    public func remove(_ gid: String, deleteFile: Bool) -> Bool {
+        lock.lock()
+        guard let e = tasks.removeValue(forKey: gid) else { lock.unlock(); return false }
+        // 作废启动认领，避免票据残留挡住后续同 gid 的认领
+        starting.removeValue(forKey: gid)
+        // start() 见到此标记即放弃启动（覆盖 add 到 start 之间的窗口）
+        e.removed = true
+        let runner = e.getRunner()
+        let wasActive = e.state == .active || runner != nil
+        e.cts?.cancel()
+        e.state = .paused
+        e.info.state = .paused
+        lock.unlock()
+        // 先等 runner 真正退出（它还在写断点），再删文件。
+        Task { () async -> Void in
+            await self.finishRemoval(e, runner: runner, wasActive: wasActive, deleteFile: deleteFile)
+        }
+        return true
+    }
+
+    /// remove 的清理：先等 runner 退出再删文件；runner 尚未登记时做有界轮询等它出现，避免删完文件它又开始写。
+    private func finishRemoval(_ e: Entry, runner: Task<Void, Never>?, wasActive: Bool, deleteFile: Bool) async {
+        var pending = runner
+        if pending == nil, wasActive {
+            let deadline = Date().addingTimeInterval(3)
+            while pending == nil, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+                pending = e.getRunner()
+            }
+            if pending == nil { log?("[seg] \(e.gid) 删除时未等到启动中的 runner 登记，直接清理文件") }
+        }
+        if let pending { _ = await pending.value }
+        deleteFilesNow(e, deleteFile: deleteFile)
+    }
+
+    private func deleteFilesNow(_ e: Entry, deleteFile: Bool) {
+        lock.lock()
+        // 只删本任务确认落盘的目标文件；info.filePath 在下载中只是期望路径，按它删会误删用户原有文件。
+        let ownedPath = e.ownedTargetPath
+        let dir = e.info.dir
+        lock.unlock()
+        if deleteFile, let fp = ownedPath, !fp.isEmpty {
+            try? FileManager.default.removeItem(atPath: fp)
+        }
+        let part = partPath(e.gid, dir)
+        try? FileManager.default.removeItem(atPath: part)
+        try? FileManager.default.removeItem(atPath: part + ".state.json")
+        SegmentHttpDownloader.tryRemoveEmptyDirectory((part as NSString).deletingLastPathComponent)
+    }
+
+    /// 清理孤儿断点：磁盘上有 .kdpart 但已无对应任务（默认只清 24h 以前的）。
+    public func sweepOrphanParts(known: [String], minAge: TimeInterval? = nil) -> Int {
+        lock.lock()
+        let alive = Set(known + tasks.keys)
+        lock.unlock()
+        let cutoff = Date().addingTimeInterval(-(minAge ?? 24 * 3600))
+        var removed = 0
+        guard FileManager.default.fileExists(atPath: partsDir) else { return 0 }
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: partsDir)) ?? []
+        for name in entries where name.contains(".kdpart") {
+            let dot = name.firstIndex(of: ".") ?? name.endIndex
+            let gid = String(name[..<dot])
+            guard !gid.isEmpty, !alive.contains(gid) else { continue }
+            let full = partsDir + "/" + name
+            // 只清超过 minAge 的旧断点，避免误删正在恢复的文件
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: full),
+                  let mod = attrs[.modificationDate] as? Date, mod < cutoff else { continue }
+            let size = (attrs[.size] as? Int64) ?? 0
+            try? FileManager.default.removeItem(atPath: full)
+            if name.hasSuffix(".kdpart") { removed += 1 }
+            log?("[seg] 已清理孤儿断点 \(name)（\(size / 1024 / 1024) MB）")
+        }
+        return removed
+    }
+
+    /// 重启恢复：把上次没下完的任务按已暂停重建进任务池。
+    public func restore(_ metas: [TaskMeta]) -> Int {
+        var restored = 0
+        for m in metas {
+            guard m.finishedAt == nil else { continue }
+            guard SegmentTaskManager.isSegmentGid(m.gid) else { continue }
+            lock.lock()
+            guard tasks[m.gid] == nil else { lock.unlock(); continue }
+            lock.unlock()
+
+            let dir = m.dir ?? defaultDir
+            var part = partPath(m.gid, dir)
+            if !FileManager.default.fileExists(atPath: part) {
+                // 旧版断点统一在 partsDir，先搬过来
+                let legacy = partsDir + "/" + m.gid + ".kdpart"
+                if FileManager.default.fileExists(atPath: legacy) {
+                    do {
+                        try FileManager.default.createDirectory(atPath: (part as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                        try FileManager.default.moveItem(atPath: legacy, toPath: part)
+                        let legacyState = legacy + ".state.json"
+                        let newState = part + ".state.json"
+                        if FileManager.default.fileExists(atPath: legacyState), !FileManager.default.fileExists(atPath: newState) {
+                            try FileManager.default.moveItem(atPath: legacyState, toPath: newState)
+                        }
+                        log?("[seg] 断点已迁移到目标盘: \(m.gid)")
+                    } catch { log?("[seg] 断点迁移失败（该任务将无法续传）: \(error.localizedDescription)") }
+                }
+            }
+            guard FileManager.default.fileExists(atPath: part) else { continue }
+
+            let st = SegmentHttpDownloader.tryLoadState(part + ".state.json")
+            let total = st?.totalLength ?? 0
+            let completed = st?.segments.reduce(0) { $0 + min($1.written, max(0, $1.end - $1.start)) } ?? 0
+
+            // 旧记录可能固化了临时端点名：恢复时改用 URL 推导的名字，且不把它当显式文件名。
+            let tempName = m.name.isEmpty || FileNameResolver.isTemporaryName(m.name, urls: m.urls)
+            var info = DownloadTaskInfo()
+            info.gid = m.gid
+            info.taskNumber = m.taskNumber
+            info.name = tempName ? SegmentHttpDownloader.guessName(m.urls.first ?? "") : m.name
+            info.dir = dir
+            info.urls = m.urls
+            info.referer = m.referer
+            info.state = .paused
+            info.addedAt = m.addedAt
+            info.isBt = false
+            let restoredConnections = (m.segmentConnections ?? 0) > 0 ? m.segmentConnections! : defaultConnections
+            info.split = restoredConnections
+            info.totalLength = total
+            info.completedLength = completed
+            info.speedLimit = max(0, m.speedLimit ?? 0)
+
+            var req = NewTaskRequest(urls: m.urls, directory: dir, fileName: tempName ? nil : m.name)
+            req.referer = m.referer
+            req.headers = m.headers
+            req.connections = restoredConnections
+            req.speedLimit = max(0, m.speedLimit ?? 0)
+            req.allowOverwriteExisting = m.segmentAllowOverwriteExisting ?? false
+
+            let e = Entry(gid: m.gid, info: info, req: req, headers: m.headers)
+            e.state = .paused
+            e.total = total
+            e.completed = completed
+            e.taskLimit = max(0, m.speedLimit ?? 0)
+            lock.lock()
+            tasks[m.gid] = e
+            lock.unlock()
+            restored += 1
+        }
+        if restored > 0 { log?("[seg] 已恢复 \(restored) 个未完成任务（状态：已暂停）") }
+        return restored
+    }
+
+    private func partPath(_ gid: String, _ targetDir: String?) -> String {
+        let dir = SegmentHttpDownloader.resolvePartsDirectory(partsDir, targetDir ?? defaultDir)
+        return dir + "/" + gid + ".kdpart"
+    }
+
+    public func dispose() async {
+        // 在锁内置闸门并取快照：之后不会再有新启动，等这些 runner 退出即可。
+        var entries: [Entry] = []
+        locked {
+            disposing = true
+            pending.removeAll()
+            starting.removeAll()
+            entries = Array(tasks.values)
+        }
+        for e in entries {
+            e.cts?.cancel()
+            if let r = e.getRunner() { _ = await r.value }
+            e.downloader?.dispose()
+        }
+        clearAllEntries()
+    }
+
+    /// 同步强停（退出兜底）：关门、清空任务池并取消所有 cts/runner；不在此 dispose downloader（由 runner 收尾释放）。
+    /// 不持锁取消，不等待 runner，可重复调用。
+    func forceStop() {
+        var entries: [Entry] = []
+        lock.lock()
+        disposing = true
+        pending.removeAll()
+        starting.removeAll()
+        entries = Array(tasks.values)
+        for e in tasks.values { e.removed = true }
+        tasks.removeAll()
+        lock.unlock()
+        for e in entries {
+            e.cts?.cancel()
+            e.getRunner()?.cancel()
+        }
+    }
+
+    private func clearAllEntries() {
+        lock.lock(); defer { lock.unlock() }
+        // 清空前先标 removed，防止残留 runner / start() 继续写入。
+        for e in tasks.values { e.removed = true }
+        tasks.removeAll()
+        pending.removeAll()
+        // 认领记录一并清空，避免残留 gid 挡住之后的认领
+        starting.removeAll()
+    }
+}
+
+public struct TaskMeta: Codable, Sendable {
+    public var gid: String
+    public var taskNumber: Int64
+    public var name: String
+    public var urls: [String]
+    public var referer: String?
+    public var headers: [String]?
+    public var addedAt: Date
+    public var finishedAt: Date?
+    public var finalState: String?
+    public var isBt: Bool
+    public var sourceMagnet: String?
+    public var totalLength: Int64
+    public var completedLength: Int64
+    public var filePath: String?
+    public var dir: String?
+    public var errorCode: Int
+    public var errorMessage: String?
+    public var speedLimit: Int64?
+    public var infoHash: String?
+    /// 创建时的连接数，重启恢复用；旧状态文件无此键时为 nil。
+    var segmentConnections: Int?
+    /// 创建时的覆盖策略；旧状态文件无此键时为 nil，按 false 处理。
+    var segmentAllowOverwriteExisting: Bool?
+
+    public init(gid: String, taskNumber: Int64, name: String, urls: [String],
+                referer: String? = nil, headers: [String]? = nil, addedAt: Date = Date(),
+                finishedAt: Date? = nil, finalState: String? = nil, isBt: Bool = false,
+                sourceMagnet: String? = nil, totalLength: Int64 = 0, completedLength: Int64 = 0,
+                filePath: String? = nil, dir: String? = nil, errorCode: Int = 0,
+                errorMessage: String? = nil, speedLimit: Int64? = nil,
+                infoHash: String? = nil) {
+        self.gid = gid
+        self.taskNumber = taskNumber
+        self.name = name
+        self.urls = urls
+        self.referer = referer
+        self.headers = headers
+        self.addedAt = addedAt
+        self.finishedAt = finishedAt
+        self.finalState = finalState
+        self.isBt = isBt
+        self.sourceMagnet = sourceMagnet
+        self.totalLength = totalLength
+        self.completedLength = completedLength
+        self.filePath = filePath
+        self.dir = dir
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
+        self.speedLimit = speedLimit
+        self.infoHash = infoHash
+        self.segmentConnections = nil
+        self.segmentAllowOverwriteExisting = nil
+    }
+}
