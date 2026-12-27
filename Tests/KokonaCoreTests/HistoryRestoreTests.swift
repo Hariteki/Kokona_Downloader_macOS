@@ -44,6 +44,31 @@ final class HistoryRestoreTests: XCTestCase {
         return false
     }
 
+    func testFinishedSnapshotOnlyFillsMissingBytesOnSuccess() async throws {
+        let workDir = tempDir()
+        defer { try? FileManager.default.removeItem(atPath: workDir) }
+        let path = workDir + "/tasks.json"
+        let store = TaskStore(filePath: path)
+        for state in [TaskState.failed, .completed] {
+            let task = DownloadTaskInfo()
+            task.gid = state.rawValue
+            task.state = state
+            task.totalLength = 2048
+            task.completedLength = 512
+            store.addMeta(task.gid, meta: TaskMeta(gid: task.gid, taskNumber: 1, name: "sample", urls: []))
+            store.updateFinished(task)
+        }
+        store.saveNow()
+        let engine = makeEngine(workDir: workDir, dl: workDir, store: TaskStore(filePath: path))
+        try await engine.start()
+        let failed = await engine.getTask(TaskState.failed.rawValue)
+        let completed = await engine.getTask(TaskState.completed.rawValue)
+        XCTAssertEqual(failed?.completedLength, 512)
+        XCTAssertEqual(failed?.progress, 0.25)
+        XCTAssertEqual(completed?.completedLength, 2048)
+        await engine.dispose()
+    }
+
     func testCompletedAndFailedHistoryRestoredAfterRestart() async throws {
         let workDir = tempDir()
         let dl = workDir + "/dl"

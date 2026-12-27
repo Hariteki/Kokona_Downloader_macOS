@@ -136,7 +136,11 @@ public final class TaskStore: @unchecked Sendable {
         m.finalState = task.state.rawValue
         if !task.name.isEmpty { m.name = task.name }
         m.totalLength = task.totalLength
-        m.completedLength = task.totalLength > 0 ? task.totalLength : task.completedLength
+        if task.totalLength > 0 {
+            m.completedLength = task.state == .completed ? task.totalLength : min(task.totalLength, max(0, task.completedLength))
+        } else {
+            m.completedLength = max(0, task.completedLength)
+        }
         if let fp = task.filePath, !fp.isEmpty { m.filePath = fp }
         if let dir = task.dir, !dir.isEmpty { m.dir = dir }
         m.errorCode = task.errorCode
