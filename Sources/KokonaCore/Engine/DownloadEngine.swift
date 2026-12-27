@@ -99,6 +99,11 @@ public final class DownloadEngine: @unchecked Sendable {
                                   http2: config.http2Enabled)
         self.seg.setGlobalLimit(bytesPerSecond: max(0, config.globalSpeedLimit))
         if let store {
+            if store.recoveryWriteBlocked {
+                safeLog?("[store] 无法备份损坏的恢复文件，已暂停任务表写入和断点清理，请检查 tasks.json 和 tasks.json.recovery。")
+            } else if store.loadIncomplete {
+                safeLog?("[store] 任务表读取不完整，已保留原文件并暂停清理断点。新记录保存在 tasks.json.recovery，修复任务表后会合并。")
+            }
             let maxNum = store.all().map { $0.taskNumber }.max() ?? 0
             lastTaskNumber = maxNum
         }
@@ -1311,7 +1316,7 @@ public final class DownloadEngine: @unchecked Sendable {
     }
 
     public func sweepOrphanParts() {
-        if let store {
+        if let store, store.canSweepOrphanParts {
             let known = store.all().map { $0.gid }
             _ = seg.sweepOrphanParts(known: known)
         }

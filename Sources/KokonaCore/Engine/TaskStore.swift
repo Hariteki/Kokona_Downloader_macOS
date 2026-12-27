@@ -54,15 +54,53 @@ public final class TaskStore: @unchecked Sendable {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filePath)
     }
 
-    private func load() {
-        guard FileManager.default.fileExists(atPath: filePath) else { return }
+    // 只有完整读取的任务表才可用于判断断点是否无主。首次启动也保留来历不明的旧文件。
+    private(set) var canSweepOrphanParts = false
+    private(set) var loadIncomplete = false
+    private var mergeRecovery = false
+    private(set) var recoveryWriteBlocked = false
+    private var recoveryPath: String { filePath + ".recovery" }
+
+    /// 单行字段类型错误时只跳过该行，仍能恢复其余任务。
+    private struct Row: Decodable {
+        let meta: TaskMeta?
+
+        init(from decoder: Decoder) {
+            meta = try? TaskMeta(from: decoder)
+        }
+    }
+
+    private static func readRows(_ path: String) -> (rows: [TaskMeta], missing: Bool, damaged: Bool) {
         do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: filePath))
-            let list = try TaskStore.decoder.decode([TaskMeta].self, from: data)
-            lock.lock()
-            for m in list { metas[m.gid] = m }
-            lock.unlock()
-        } catch { /* 文件损坏时忽略，重新积累 */ }
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let list = try decoder.decode([Row].self, from: data)
+            let rows = list.compactMap { $0.meta }.filter { !$0.gid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return (rows, false, rows.count != list.count)
+        } catch CocoaError.fileReadNoSuchFile {
+            return ([], true, false)
+        } catch {
+            return ([], false, true)
+        }
+    }
+
+    private func load() {
+        let primary = Self.readRows(filePath)
+        let recovery = Self.readRows(recoveryPath)
+        loadIncomplete = primary.damaged || recovery.damaged
+        canSweepOrphanParts = !loadIncomplete && !primary.missing
+        // 主表仍有损坏时，以隔离期间的快照为准，避免恢复已删除的任务。
+        for m in recovery.rows { metas[m.gid] = m }
+        if !primary.damaged || recovery.missing || recovery.damaged {
+            for m in primary.rows { metas[m.gid] = m }
+            mergeRecovery = !loadIncomplete && !recovery.missing
+        }
+        if recovery.damaged {
+            do {
+                try FileManager.default.copyItem(atPath: recoveryPath, toPath: recoveryPath + ".corrupt-" + UUID().uuidString)
+            } catch {
+                recoveryWriteBlocked = true
+            }
+        }
     }
 
     public func getMeta(_ gid: String) -> TaskMeta? {
@@ -179,21 +217,27 @@ public final class TaskStore: @unchecked Sendable {
     }
 
     public func saveNow() {
+        guard !recoveryWriteBlocked else { return }
         writeLock.lock()
         defer { writeLock.unlock() }
         do {
-            let dir = (filePath as NSString).deletingLastPathComponent
+            let destination = loadIncomplete ? recoveryPath : filePath
+            let dir = (destination as NSString).deletingLastPathComponent
             if !dir.isEmpty { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
             lock.lock()
             let ordered = metas.values.sorted { $0.addedAt < $1.addedAt }
             lock.unlock()
             // 落盘一律剥离 Cookie / Authorization，内存里的 metas 不动
             let data = try TaskStore.encoder.encode(ordered.map { TaskStore.persistedMeta($0) })
-            let tmp = filePath + ".tmp"
+            let tmp = destination + ".tmp"
             try data.write(to: URL(fileURLWithPath: tmp))
             // tasks.json 含下载历史和请求头，权限收到仅本人可读写
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp)
-            _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: filePath), withItemAt: URL(fileURLWithPath: tmp))
+            _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: destination), withItemAt: URL(fileURLWithPath: tmp))
+            if mergeRecovery {
+                try FileManager.default.removeItem(atPath: recoveryPath)
+                mergeRecovery = false
+            }
         } catch { /* 写盘失败不致命，下次再试 */ }
     }
 }
