@@ -1257,6 +1257,13 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
             chunks.release(segId)
             return
         }
+        // 已知长度的普通 GET 也会重新发起请求，不能按探测时的旧分段边界截取新正文。
+        guard HttpProbe.contentLength(session.headers) == chunks.totalLengthValue,
+              matchesPinnedVersion(session.headers) else {
+            chunks.release(segId)
+            markRemoteChanged("普通下载响应的长度或版本与探测结果不符", ct: ct)
+            return
+        }
         let leftover = try await skipPrefix(session.stream, start, ct: ct)
         try await pump(session: session, segId: segId, initialData: leftover, progress: progress, ct: ct)
         chunks.release(segId)

@@ -55,6 +55,38 @@ final class HttpDownloaderTests: XCTestCase {
                                     "并发连接峰值只有 \(server.maxConcurrent)，分段没有产生真正的并行下载")
     }
 
+    func testPlainDownloadReprobesWhenBodyDiffersFromProbe() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let server = try TestFileServer()
+        defer { server.dispose() }
+        let old = Data(repeating: 65, count: 65536)
+        let headers = ["Accept-Ranges": "none", "Cache-Control": "no-store"]
+        // 长度变化时不提供校验器，等长换版只改 ETag，同时检查正常响应无需额外请求。
+        for (name, size, version) in [("grow", 131072, false), ("shrink", 32768, false),
+                                      ("replace", 65536, true), ("same", 65536, false)] {
+            let path = name + ".bin"
+            let expected = name == "same" ? old : Data(repeating: 66, count: size)
+            var probe = headers
+            var body = headers
+            if version {
+                probe["ETag"] = "\"v1\""
+                body["ETag"] = "\"v2\""
+            }
+            server.addFile(path, old, headers: probe, ignoreRange: true)
+            server.replaceFileFromRequest(path, requestNumber: 2, content: expected, headers: body)
+            let d = SegmentHttpDownloader()
+            defer { d.dispose() }
+            let opts = SegmentDownloadOptions(url: server.url(path), directory: dir)
+            let result = try await d.download(opts)
+            XCTAssertEqual(result.state, .completed)
+            XCTAssertEqual(result.totalLength, Int64(size))
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: XCTUnwrap(result.filePath))), expected)
+            XCTAssertEqual(server.requestCount(for: path), name == "same" ? 2 : 4)
+        }
+        XCTAssertFalse(server.requestHeaders.contains { $0["range"] != nil })
+    }
+
     func testChunkTableSplitAtGivenPositionAndLinksSuccessor() {
         let table = ChunkTable()
         table.initialize(totalLength: 10_000_000)

@@ -294,7 +294,7 @@ final class TestFileServer: @unchecked Sendable {
 
         var respHeaders = spec.headers
         respHeaders["Content-Type"] = "application/octet-stream"
-        respHeaders["Accept-Ranges"] = "bytes"
+        respHeaders["Accept-Ranges"] = spec.headers["Accept-Ranges"] ?? "bytes"
 
         let rangeHeader = headers["range"]
         var status = 200
