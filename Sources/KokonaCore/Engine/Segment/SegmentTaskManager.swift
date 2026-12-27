@@ -10,6 +10,9 @@ public final class SegmentTaskManager: @unchecked Sendable {
         var cts: CancellationToken?
         /// 已被 remove 摘除（在任务池的锁内读写）：start() 见到即放弃启动。
         var removed = false
+        /// 让出下载名额后，等原 runner 释放断点文件才可重新排队。
+        var requeueAfterCancel = false
+        var partOpened = false
         /// runner 单独用一把小锁：remove 要无锁读它，而赋值发生在 start() 的另一临界区。
         private let runnerLock = NSLock()
         private var runnerStorage: Task<Void, Never>?
@@ -55,7 +58,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
 
     private final class StartTicket: @unchecked Sendable {
         let entry: Entry
-        let reserved: Bool
+        var reserved: Bool
         init(_ entry: Entry, reserved: Bool) {
             self.entry = entry
             self.reserved = reserved
@@ -72,8 +75,8 @@ public final class SegmentTaskManager: @unchecked Sendable {
     private var defaultConnections: Int
     private let log: (@Sendable (String) -> Void)?
     private let partsDir: String
-    private var globalLimit: Int64 = 0
-    private var maxConcurrent: Int
+    private var budget: DownloadBudget
+    private var maxConcurrent: Int { budget.segmentSlots }
     private let http2: Bool
     private let onStarted: (@Sendable (String) -> Void)?
     private var defaultDirOverride: String?
@@ -85,7 +88,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         self.defaultDir = defaultDir
         self.defaultConnections = defaultConnections
         self.log = log.map { LogSanitizer.wrapSink($0) }
-        self.maxConcurrent = max(1, maxConcurrent)
+        self.budget = DownloadBudget(concurrent: max(1, maxConcurrent))
         self.partsDir = partsDir ?? defaultDir
         self.http2 = http2
     }
@@ -100,7 +103,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
     /// 设置全局限速，按当前活动任务数平分。
     public func setGlobalLimit(bytesPerSecond: Int64) {
         lock.lock()
-        globalLimit = max(0, bytesPerSecond)
+        budget.bytesPerSecond = max(0, bytesPerSecond)
         lock.unlock()
         applyFairShare()
     }
@@ -117,10 +120,50 @@ public final class SegmentTaskManager: @unchecked Sendable {
     }
 
     public func setMaxConcurrent(_ value: Int) {
+        updateCapacity { $0.concurrent = max(1, value) }
+    }
+
+    func setAriaActive(_ count: Int) {
+        updateCapacity { $0.ariaActive = max(0, count) }
+    }
+
+    func ariaLimits() -> DownloadBudget.AriaLimits {
+        lock.lock(); defer { lock.unlock() }
+        return budget.allocation(segmentActive: activeCountLocked()).aria
+    }
+
+    private func updateCapacity(_ change: (inout DownloadBudget) -> Void) {
         lock.lock()
-        maxConcurrent = max(1, value)
+        let old = budget
+        change(&budget)
+        guard !disposing, old.concurrent != budget.concurrent || old.ariaActive != budget.ariaActive else {
+            lock.unlock()
+            return
+        }
+
+        var cancellations: [CancellationToken] = []
+        if activeCountLocked() > maxConcurrent {
+            let active = tasks.values.filter { $0.state == .active }
+                .sorted { $0.info.taskNumber < $1.info.taskNumber }
+            for entry in active.dropFirst(maxConcurrent) {
+                entry.state = .waiting
+                entry.info.state = .waiting
+                if let ticket = starting[entry.gid] {
+                    // 继续操作还在等旧 runner 退出，由 finishClaim 重新判断余量。
+                    ticket.reserved = false
+                } else if entry.downloader != nil, let ct = entry.cts {
+                    entry.requeueAfterCancel = true
+                    cancellations.append(ct)
+                } else {
+                    // add 或 pumpQueue 已占位，尚未登记 runner。
+                    pending.append(entry.gid)
+                }
+            }
+        }
         lock.unlock()
+        for token in cancellations { token.cancel() }
         pumpQueue()
+        applyFairShare()
     }
 
     public func updateDefaults(dir: String? = nil, connections: Int? = nil) {
@@ -131,34 +174,23 @@ public final class SegmentTaskManager: @unchecked Sendable {
     }
 
     private func applyFairShare() {
-        lock.lock()
+        lock.lock(); defer { lock.unlock() }
         let active = tasks.values.filter { $0.state == .active }
-        let global = globalLimit
-        let share = global > 0 ? global / Int64(max(1, active.count)) : 0
+        let share = budget.allocation(segmentActive: active.count).perSegment
         for e in active {
-            let limit = e.taskLimit > 0 ? (share > 0 ? min(e.taskLimit, share) : e.taskLimit) : share
-            e.downloader?.updateLimit(bytesPerSecond: limit)
+            e.downloader?.updateLimit(bytesPerSecond: effectiveLimit(e, share: share))
         }
-        lock.unlock()
     }
 
-    private func effectiveLimit(_ e: Entry) -> Int64 {
-        lock.lock()
-        let global = globalLimit
-        let active = max(1, tasks.values.filter { $0.state == .active }.count)
-        let share = global > 0 ? global / Int64(active) : 0
-        let tl = e.taskLimit
-        lock.unlock()
-        return tl > 0 ? (share > 0 ? min(tl, share) : tl) : share
+    private func effectiveLimit(_ e: Entry, share: Int64) -> Int64 {
+        if e.taskLimit == 0 { return share }
+        return share > 0 ? min(e.taskLimit, share) : e.taskLimit
     }
 
     public func currentLimit(for gid: String) -> Int64? {
         lock.lock(); defer { lock.unlock() }
         guard let e = tasks[gid] else { return nil }
-        let active = max(1, tasks.values.filter { $0.state == .active }.count)
-        let share = globalLimit > 0 ? globalLimit / Int64(active) : 0
-        if e.taskLimit > 0 { return share > 0 ? min(e.taskLimit, share) : e.taskLimit }
-        return share
+        return effectiveLimit(e, share: budget.allocation(segmentActive: activeCountLocked()).perSegment)
     }
 
     private func activeCountLocked() -> Int {
@@ -269,19 +301,19 @@ public final class SegmentTaskManager: @unchecked Sendable {
     private func start(_ entry: Entry, _ req: NewTaskRequest) {
         // 从校验、登记 downloader 到登记 runner 都在同一临界区：
         // dispose 要么先落下（直接放弃启动），要么之后能看到 runner 并等它退出，避免 fd 泄漏。
-        let limit = effectiveLimit(entry)
         let ct = CancellationToken()
         let downloader = SegmentHttpDownloader(log: log)
-        downloader.updateLimit(bytesPerSecond: limit)
 
         lock.lock()
         // 锁内复查：已被 remove 或状态不再是 active 就放弃启动（容量判定已在锁内做过）。
         let startable = !disposing && !entry.removed && tasks[entry.gid] === entry && entry.state == .active
-        guard startable else {
+        guard startable, entry.downloader == nil, starting[entry.gid] == nil else {
             lock.unlock()
             downloader.dispose()
             return
         }
+        let limit = effectiveLimit(entry, share: budget.allocation(segmentActive: activeCountLocked()).perSegment)
+        downloader.updateLimit(bytesPerSecond: limit)
         entry.cts?.cancel()
         let existingHeaders = entry.headers
         // 恢复时调用方可能只给精简请求：其余参数用原 req 补齐；urls/directory/fileName 以调用方为准，避免找回已过滤的临时端点名。
@@ -303,6 +335,11 @@ public final class SegmentTaskManager: @unchecked Sendable {
         opts.speedLimit = limit
         opts.partsDirectory = partsDir
         opts.partKey = entry.gid
+        opts.onPartOpened = { [weak self, weak entry] in
+            guard let self, let entry else { return }
+            self.locked { entry.partOpened = true }
+            self.onStarted?(entry.gid)
+        }
         opts.overwriteTarget = mergedReq.allowOverwriteExisting
         opts.requestVersion = http2 ? "2.0" : nil
         opts.headers = mergedReq.headers ?? existingHeaders
@@ -359,7 +396,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
                 self.locked {
                     self.syncInfoFromEntryLocked(entry)
                     // 暂停后马上恢复时新票据仍有效：旧 runner 不能把状态写回 paused，否则会突破并发上限。
-                    if self.starting[entry.gid] == nil {
+                    if !entry.requeueAfterCancel && self.starting[entry.gid] == nil {
                         entry.state = .paused
                         entry.info.state = .paused
                     }
@@ -375,17 +412,21 @@ public final class SegmentTaskManager: @unchecked Sendable {
                 }
                 log?("[seg] 任务 \(entry.gid) 失败: \(error.localizedDescription)")
             }
+            downloader.dispose()
             self.locked {
                 entry.speed = 0
                 entry.connections = 0
+                entry.downloader = nil
+                if entry.requeueAfterCancel && !self.disposing && !entry.removed && entry.state == .waiting {
+                    self.pending.append(entry.gid)
+                }
+                entry.requeueAfterCancel = false
             }
-            downloader.dispose()
             self.pumpQueue()
             self.applyFairShare()
         }
         entry.setRunner(runner)
         lock.unlock()
-        onStarted?(entry.gid)
         applyFairShare()
     }
 
@@ -438,6 +479,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
     public func pause(_ gid: String) {
         lock.lock()
         guard let e = tasks[gid] else { lock.unlock(); return }
+        e.requeueAfterCancel = false
         if e.state == .waiting {
             // 排队中的任务暂停时要移出 pending，否则之后还会被自动启动
             pending.removeAll { $0 == gid }
@@ -462,6 +504,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         var n = 0
         pending.removeAll()
         for e in tasks.values {
+            e.requeueAfterCancel = false
             if e.state == .waiting {
                 e.state = .paused
                 e.info.state = .paused
@@ -532,7 +575,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
     func awaitingFirstStart(_ gid: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let entry = tasks[gid] else { return false }
-        return entry.getRunner() == nil
+        return !entry.partOpened
     }
 
     func currentRequest(for gid: String) -> NewTaskRequest? {
@@ -553,6 +596,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         starting.removeValue(forKey: gid)
         // start() 见到此标记即放弃启动（覆盖 add 到 start 之间的窗口）
         e.removed = true
+        e.requeueAfterCancel = false
         let runner = e.getRunner()
         let wasActive = e.state == .active || runner != nil
         e.cts?.cancel()
@@ -686,6 +730,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
 
             let e = Entry(gid: m.gid, info: info, req: req, headers: m.headers)
             e.state = .paused
+            e.partOpened = hasPart
             e.total = total
             e.completed = completed
             e.taskLimit = max(0, m.speedLimit ?? 0)

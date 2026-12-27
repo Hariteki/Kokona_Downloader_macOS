@@ -27,6 +27,8 @@ public struct SegmentDownloadOptions: Sendable {
     public var partsDirectory: String?
     /// 断点文件主键（通常是 gid）；为空时用净化后的文件名。
     public var partKey: String?
+    /// 断点成功打开后才算真正启动，排队让位可能早于 open。
+    var onPartOpened: (@Sendable () -> Void)?
     public var maxConnections: Int = 8
     public var minSplitSize: Int64 = 256 * 1024
     public var userAgent: String = "Mozilla/5.0 (Windows NT 6.1; Trident/7.0; rv:11.0) like Gecko"
@@ -165,6 +167,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
 
     // 运行期共享状态由 runtimeLock 保护；访问器都是同步的，持锁期间不得 await 或嵌套 ioQueue.sync。
     private let runtimeLock = NSLock()
+    private var hasRuntimeLimit = false
     private var urls: [String] = []
     private var _rangesSupported = false
     private var _mirrorIndex: Int = 0
@@ -204,7 +207,12 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         self.limiter = AsyncRateLimiter(bytesPerSecond: 0)
     }
 
-    public func updateLimit(bytesPerSecond: Int64) { limiter.updateRate(bytesPerSecond) }
+    public func updateLimit(bytesPerSecond: Int64) {
+        runtimeLock.withLock {
+            hasRuntimeLimit = true
+            limiter.updateRate(bytesPerSecond)
+        }
+    }
 
     public var chunkTable: ChunkTable { chunks }
 
@@ -638,6 +646,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         if ct.isCancellationRequested { throw KokonaError.cancelled }
         fd = open(part, O_WRONLY | O_CREAT, 0o644)
         guard fd >= 0 else { throw KokonaError.io("无法打开断点文件 \(part)") }
+        opts.onPartOpened?()
         dataSyncedAndClosed = false
 
         if chunks.totalLengthValue <= 0 {
@@ -678,7 +687,10 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         }
 
         filePath = target
-        limiter.updateRate(opts.speedLimit)
+        // 续传探测期间任务池可能已重分额度，显式更新（包括取消限速）优先。
+        runtimeLock.withLock {
+            if !hasRuntimeLimit { limiter.updateRate(opts.speedLimit) }
+        }
         self.statePath = statePath
         lastSampleNanos = DispatchTime.now().uptimeNanoseconds
         lastSampleBytes = completedLength

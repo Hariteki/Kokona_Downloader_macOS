@@ -94,7 +94,8 @@ final class Aria2RestartTests: XCTestCase {
         server.addFile("first.bin", Data(repeating: 1, count: 64 * 1024))
         server.addFile("after.bin", Data(repeating: 2, count: 96 * 1024))
 
-        let engine = makeEngine(workDir, dl, rpcPort: freePort())
+        let rpcPort = freePort()
+        let engine = makeEngine(workDir, dl, rpcPort: rpcPort)
         var disposed = false
         defer { if !disposed { Task { await engine.dispose() } } }
         try await engine.start()
@@ -102,6 +103,8 @@ final class Aria2RestartTests: XCTestCase {
         let first = try await engine.addTask(NewTaskRequest(urls: [server.url("first.bin")]))
         let firstInfo = try await waitTask(engine, gid: first.gid)
         XCTAssertEqual(firstInfo?.state, .completed, "首个 aria2 下载应完成")
+        await engine.setMaxConcurrent(2)
+        await engine.setGlobalSpeedLimit(200_000)
 
         guard let pid1 = readPid(workDir), pid1 > 0 else {
             await engine.dispose(); disposed = true
@@ -116,6 +119,12 @@ final class Aria2RestartTests: XCTestCase {
         let after = try await engine.addTask(NewTaskRequest(urls: [server.url("after.bin")]))
         let afterInfo = try await waitTask(engine, gid: after.gid, timeoutMs: 20000)
         XCTAssertEqual(afterInfo?.state, .completed, "aria2 重启后新任务应能完成")
+
+        let rpc = Aria2RpcClient(port: rpcPort, secret: "test-secret-123")
+        defer { rpc.dispose() }
+        let opts = try await rpc.call("aria2.getGlobalOption") as? [String: Any]
+        XCTAssertEqual(opts?["max-concurrent-downloads"] as? String, "2")
+        XCTAssertEqual(opts?["max-overall-download-limit"] as? String, "200000")
 
         await engine.dispose(); disposed = true
     }

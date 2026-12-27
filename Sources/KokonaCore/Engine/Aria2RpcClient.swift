@@ -191,7 +191,7 @@ public final class Aria2RpcClient: @unchecked Sendable {
         var out: [Any] = []
         if let arr = result as? [Any] {
             for item in arr {
-                if let inner = item as? [Any], !inner.isEmpty { out.append(inner[0]) }
+                if let inner = item as? [Any] { out.append(inner.first ?? NSNull()) }
                 else { out.append(item) }
             }
         }
@@ -268,9 +268,12 @@ public final class Aria2RpcClient: @unchecked Sendable {
             ("aria2.tellWaiting", [offset, num]),
             ("aria2.tellStopped", [offset, num])
         ], ct: ct)
-        let active = (results.first as? [[String: Any]]) ?? []
-        let waiting = (results.dropFirst().first as? [[String: Any]]) ?? []
-        let stopped = (results.dropFirst(2).first as? [[String: Any]]) ?? []
+        // 子调用失败时不能当作空列表，否则会错误释放 aria2 占用的下载名额。
+        guard results.count == 3, let active = results[0] as? [[String: Any]],
+              let waiting = results[1] as? [[String: Any]],
+              let stopped = results[2] as? [[String: Any]] else {
+            throw KokonaError.http("aria2 任务快照不完整")
+        }
         return (active, waiting, stopped)
     }
 

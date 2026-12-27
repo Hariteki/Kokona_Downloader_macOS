@@ -33,6 +33,7 @@ public final class DownloadEngine: @unchecked Sendable {
     private let nameResolver: RemoteNameResolver
     private let aria2Process: Aria2Process
     private let aria2Client: Aria2RpcClient
+    private let ariaBudget = AriaBudgetWriter()
     private let aria2StateLock = NSLock()
     private var aria2StartedFlag = false
     private var aria2Started: Bool {
@@ -224,6 +225,7 @@ public final class DownloadEngine: @unchecked Sendable {
                 if aria2Process.isRunning { return .ready }
                 let exitCode = aria2Process.exitCode.map(String.init) ?? "unknown"
                 aria2StateLock.withLock { aria2StartedFlag = false }
+                seg.setAriaActive(0)
                 log?("[engine] aria2 进程已退出 (exit=\(exitCode))")
             }
 
@@ -254,12 +256,14 @@ public final class DownloadEngine: @unchecked Sendable {
         do {
             try aria2Process.start()
             try await aria2Process.waitForReady(client: aria2Client, timeoutMs: 15000)
+            await ariaBudget.reset()
             aria2StateLock.withLock {
                 aria2StartedFlag = true
                 aria2RestartAttempts = 0
                 nextAria2RestartAt = nil
                 aria2RestartInFlight = false
             }
+            await syncAriaBudget()
             log?("[engine] aria2 重启成功（端口 \(config.rpcPort)）")
             await restoreSeedingTasks()
             return .ready
@@ -484,13 +488,18 @@ public final class DownloadEngine: @unchecked Sendable {
         for t in commit.finishedUpdates { store?.updateFinished(t) }
         for t in commit.seedingUpdates { store?.updateSeeding(t) }
         if !commit.droppedHistoryGids.isEmpty { _ = store?.removeMany(commit.droppedHistoryGids) }
-        if let freshTasks = polledAriaTasks { captureTorrentMetadata(for: freshTasks) }
+        if let freshTasks = polledAriaTasks {
+            // 仅在新快照成功提交后调整。做种、暂停和历史任务不占下载名额。
+            seg.setAriaActive(freshTasks.filter { $0.state == .active }.count)
+            captureTorrentMetadata(for: freshTasks)
+        }
         for msg in pendingLogs { log?(msg) }
         for event in commit.taskChangedEvents { emit(event) }
         for event in commit.taskRemovedEvents { emit(event) }
         emit(EngineEvent(kind: .statsUpdated, stats: stats, tasks: tasks.map { $0.copy() }))
         for gid in pendingAria2Removals { try? await aria2Client.remove(gid, ct: CancellationToken()) }
         for gid in pendingAria2RemoveResults { try? await aria2Client.removeDownloadResult(gid, ct: CancellationToken()) }
+        if polledAriaTasks != nil { await syncAriaBudget() }
     }
 
     /// 原子提交轮询结果：generation 没变才在同一锁内更新状态与快照，返回锁外副作用清单。
@@ -1251,13 +1260,14 @@ public final class DownloadEngine: @unchecked Sendable {
 
     // MARK: - 设置热更新
 
+    private func syncAriaBudget() async {
+        guard aria2Started, !pollCancelled else { return }
+        await ariaBudget.sync(seg, client: aria2Client)
+    }
+
     public func setGlobalSpeedLimit(_ bytesPerSecond: Int64) async {
-        let limit = max(0, bytesPerSecond)
-        seg.setGlobalLimit(bytesPerSecond: limit)
-        if aria2Started {
-            try? await aria2Client.changeGlobalOption(
-                ["max-overall-download-limit": limit > 0 ? String(limit) : "0"], ct: CancellationToken())
-        }
+        seg.setGlobalLimit(bytesPerSecond: bytesPerSecond)
+        await syncAriaBudget()
         invalidateSnapshot()
     }
 
@@ -1302,7 +1312,10 @@ public final class DownloadEngine: @unchecked Sendable {
         if newDir != nil || newConnections != nil {
             seg.updateDefaults(dir: newDir, connections: newConnections)
         }
-        if let maxConcurrent { seg.setMaxConcurrent(maxConcurrent) }
+        if let maxConcurrent {
+            seg.setMaxConcurrent(maxConcurrent)
+            Task { await self.syncAriaBudget() }
+        }
         invalidateSnapshot()
     }
 
@@ -1314,11 +1327,8 @@ public final class DownloadEngine: @unchecked Sendable {
     }
 
     public func setMaxConcurrent(_ value: Int) async {
-        let v = max(1, value)
-        seg.setMaxConcurrent(v)
-        if aria2Started {
-            try? await aria2Client.changeGlobalOption(["max-concurrent-downloads": String(v)], ct: CancellationToken())
-        }
+        seg.setMaxConcurrent(value)
+        await syncAriaBudget()
         invalidateSnapshot()
     }
 

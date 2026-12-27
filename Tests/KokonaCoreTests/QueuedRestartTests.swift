@@ -38,10 +38,11 @@ final class QueuedRestartTests: XCTestCase {
         XCTAssertEqual(restored?.split, 1)
         try await restarted.resume(task.gid)
         let deadline = Date().addingTimeInterval(5)
-        while !FileManager.default.fileExists(atPath: part), Date() < deadline {
+        while reopened.getMeta(task.gid)?.awaitingFirstStart == true, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertNil(reopened.getMeta(task.gid)?.awaitingFirstStart)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: part))
         await restarted.dispose()
         reopened.saveNow()
 
