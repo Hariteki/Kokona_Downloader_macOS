@@ -2,7 +2,7 @@
 
 import {
   buildPayload, mapDownloadResponse, shouldCapture, normalizeSettings, urlKey, baseUrl,
-  probeNotice, siteKeyOf, isDownloadSiteBypassed, isSiteKeyBypassed, runPool, isLoopbackHost,
+  probeNotice, siteKeyOf, isDownloadSiteBypassed, matchingBypassSite, runPool, isLoopbackHost,
 } from '../lib/logic.js';
 import { ping, verifyKey, postDownload, pair } from '../lib/api.js';
 import {
@@ -462,15 +462,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         case 'get-site-state': {
           const site = siteKeyOf(msg.url || '');
-          const sites = await siteBypassList();
-          sendResponse({ ok: true, site, bypassed: isSiteKeyBypassed(site, sites) });
+          const ruleSite = matchingBypassSite(site, await siteBypassList());
+          sendResponse({ ok: true, site, ruleSite, bypassed: !!ruleSite });
           break;
         }
         case 'set-site-bypass': {
           const site = siteKeyOf(msg.url || '');
           if (!site) { sendResponse({ ok: false, code: 'no-site' }); break; }
-          const map = await setSiteBypass(site, msg.bypassed === true);
-          sendResponse({ ok: true, site, bypassed: isSiteKeyBypassed(site, map) });
+          const bypassed = msg.bypassed === true;
+          const target = bypassed ? site : msg.ruleSite || site;
+          if (!bypassed) {
+            // 只移除弹窗明确展示的那一项。若规则已变化，先刷新操作范围。
+            const current = matchingBypassSite(site, await siteBypassList());
+            if (current !== target) {
+              sendResponse({ ok: false, code: 'rule-changed', site, ruleSite: current, bypassed: !!current });
+              break;
+            }
+          }
+          const map = await setSiteBypass(target, bypassed);
+          await syncForceAttachment({ force: true });
+          const ruleSite = matchingBypassSite(site, map);
+          sendResponse({ ok: true, site, ruleSite, bypassed: !!ruleSite });
           break;
         }
         case 'toggle-intercept': {

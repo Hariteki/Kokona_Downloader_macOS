@@ -1,6 +1,6 @@
 /** DNR 规则的下发与同步（唯一操作 chrome.declarativeNetRequest 的地方），判定逻辑在 force-attachment.js。 */
 
-import { loadSettings } from './settings.js';
+import { loadSettings, siteBypassList } from './settings.js';
 import { resolveAutoCapture } from './intercept.js';
 import { hasHostAccess } from './cookies.js';
 import {
@@ -28,7 +28,9 @@ export async function syncForceAttachment(opts = {}) {
   });
 
   const want = decision.apply;
-  if (!opts.force && lastApplied === want) return { ...decision, applied: want };
+  const excluded = Object.keys(await siteBypassList()).sort();
+  const signature = JSON.stringify({ want, excluded });
+  if (!opts.force && lastApplied === signature) return { ...decision, applied: want };
 
   try {
     if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateDynamicRules) {
@@ -36,9 +38,9 @@ export async function syncForceAttachment(opts = {}) {
     }
     await chrome.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: FORCE_ATTACHMENT_RULE_IDS,
-      addRules: buildForceAttachmentRules(want),
+      addRules: buildForceAttachmentRules(want, excluded),
     });
-    lastApplied = want;
+    lastApplied = signature;
     return { ...decision, applied: want };
   } catch (e) {
     // 下发失败不能影响主流程：下载接管本身与 DNR 无关

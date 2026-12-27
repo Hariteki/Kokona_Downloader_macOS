@@ -173,10 +173,17 @@ export function hostBelongsToSite(host, site) {
   return h.endsWith('.' + s);
 }
 
-/** 当前站点键是否在「本网站不接管」名单里。 */
+/** 多条放行规则重叠时先显示最具体的一条，避免误删范围更大的父域规则。 */
+export function matchingBypassSite(site, sites) {
+  let match = '';
+  for (const key of Object.keys(sites || {})) {
+    if (key.length > match.length && hostBelongsToSite(site, key)) match = key;
+  }
+  return match;
+}
+
 export function isSiteKeyBypassed(site, sites) {
-  if (!site) return false;
-  return Object.keys(sites || {}).some((s) => hostBelongsToSite(site, s));
+  return !!matchingBypassSite(site, sites);
 }
 
 /** 一次下载是否命中「本网站不接管」：referrer 或文件地址任一命中都算（下载常被重定向到 CDN）。 */

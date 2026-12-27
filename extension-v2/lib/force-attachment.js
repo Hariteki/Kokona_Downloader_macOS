@@ -46,8 +46,10 @@ export function buildSingleExtensionPattern(ext) {
 }
 
 /** 生成 DNR 动态规则；关闭时返回空数组，由调用方清理旧规则。 */
-export function buildForceAttachmentRules(enabled) {
+export function buildForceAttachmentRules(enabled, excludedSites = []) {
   if (!enabled) return [];
+  // DNR 的域名条件同时作用于子域，只传规范化的域名。
+  const excluded = excludedSites.filter((s) => /^[a-z0-9.-]+$/.test(s) && !/^[0-9.]+$/.test(s) && !s.includes('..'));
   return FORCE_ATTACHMENT_EXTENSIONS.map((ext, i) => ({
     id: FORCE_ATTACHMENT_RULE_BASE + i,
     priority: 1,
@@ -60,6 +62,7 @@ export function buildForceAttachmentRules(enabled) {
     condition: {
       regexFilter: buildSingleExtensionPattern(ext),
       isUrlFilterCaseSensitive: false,
+      ...(excluded.length ? { excludedRequestDomains: excluded } : {}),
       // 只拦顶层导航，免得顶掉页面内嵌预览器或把接口请求变成下载
       resourceTypes: ['main_frame'],
     },
