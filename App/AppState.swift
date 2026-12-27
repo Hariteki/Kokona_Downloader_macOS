@@ -76,13 +76,6 @@ struct UserAlert: Identifiable {
     let message: String
 }
 
-struct MagnetRequest: Identifiable {
-    let id = UUID()
-    let magnet: String
-    let name: String
-    let directory: String
-}
-
 enum TaskFilter: String, CaseIterable, Identifiable {
     case all, active, paused, completed, failed
 
@@ -139,7 +132,6 @@ final class AppState: ObservableObject {
     private var previousActiveLike: Int = 0
     private var snapshotInitialized = false
     private let magnetGate = MagnetConfirmationGate()
-    private var magnetDirectories: [String: String] = [:]
     private var tray: TrayController?
     private var floating: FloatingProgressController?
     private let notifications = NotificationService()
@@ -191,8 +183,8 @@ final class AppState: ObservableObject {
                 try await self.host.start()
                 await MainActor.run {
                     self.isRunning = self.host.api.isListening
-                    if let magnet = self.magnetGate.markReady() {
-                        self.presentNextMagnet(magnet)
+                    if let request = self.magnetGate.markReady() {
+                        self.presentMagnetConfirm(request)
                     }
                     self.refreshMenuState()
                 }
@@ -447,7 +439,7 @@ final class AppState: ObservableObject {
         }
         if magnets.count == 1 && normal.isEmpty && errors.isEmpty {
             // 走确认闸门：并发到达的磁力排队，不覆盖当前确认窗
-            handleMagnet(magnets[0], directory: dirArg)
+            handleMagnet(magnets[0], directory: dirArg, speedLimit: speedLimit)
             return nil
         }
         for magnet in magnets {
@@ -463,10 +455,8 @@ final class AppState: ObservableObject {
 
     // MARK: - 磁力确认
 
-    func presentMagnetConfirm(_ magnet: String, directory: String? = nil) {
-        if magnetRequest?.magnet == magnet { return }
-        let dir = directory ?? host.settings.currentSettings.defaultDownloadDir
-        magnetRequest = MagnetRequest(magnet: magnet, name: AppState.magnetDisplayName(magnet), directory: dir)
+    private func presentMagnetConfirm(_ request: MagnetRequest) {
+        magnetRequest = request
         showMainWindow()
     }
 
@@ -476,31 +466,23 @@ final class AppState: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await self.host.addMagnet(request.magnet, directory: trimmed.isEmpty ? nil : trimmed)
+                _ = try await self.host.addMagnet(request.magnet, directory: trimmed.isEmpty ? nil : trimmed,
+                                                  speedLimit: request.speedLimit)
                 await self.refreshNow()
             } catch {
                 self.alert = UserAlert(title: "添加磁力任务失败", message: error.localizedDescription)
             }
         }
         if let next = magnetGate.finishActive() {
-            presentNextMagnet(next)
+            presentMagnetConfirm(next)
         }
     }
 
     func cancelMagnet() {
         magnetRequest = nil
         if let next = magnetGate.finishActive() {
-            presentNextMagnet(next)
+            presentMagnetConfirm(next)
         }
-    }
-
-    static func magnetDisplayName(_ magnet: String) -> String {
-        if let comps = URLComponents(string: magnet),
-           let dn = comps.queryItems?.first(where: { $0.name == "dn" })?.value,
-           !dn.isEmpty {
-            return dn
-        }
-        return "磁力链接"
     }
 
     func handleOpenURL(_ url: URL) {
@@ -509,18 +491,11 @@ final class AppState: ObservableObject {
     }
 
     /// 所有磁力入口统一经闸门排队，避免覆盖正在展示的确认窗。
-    private func handleMagnet(_ magnet: String, directory: String? = nil) {
-        if let directory, !directory.isEmpty {
-            magnetDirectories[magnet] = directory
+    private func handleMagnet(_ magnet: String, directory: String? = nil, speedLimit: Int64 = 0) {
+        let dir = directory ?? host.settings.currentSettings.defaultDownloadDir
+        if let request = magnetGate.receive(magnet, directory: dir, speedLimit: speedLimit) {
+            presentMagnetConfirm(request)
         }
-        if let next = magnetGate.receive(magnet) {
-            presentNextMagnet(next)
-        }
-    }
-
-    private func presentNextMagnet(_ magnet: String) {
-        let directory = magnetDirectories.removeValue(forKey: magnet)
-        presentMagnetConfirm(magnet, directory: directory)
     }
 
     // MARK: - 设置

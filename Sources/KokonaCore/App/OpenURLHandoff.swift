@@ -38,30 +38,48 @@ final class OpenURLRelay: @unchecked Sendable {
     }
 }
 
+/// 确认时可以改目录，限速始终沿用提交该链接时的选择。
+struct MagnetRequest: Identifiable {
+    let id = UUID()
+    let magnet: String
+    let directory: String
+    let speedLimit: Int64
+
+    var name: String {
+        if let comps = URLComponents(string: magnet),
+           let dn = comps.queryItems?.first(where: { $0.name == "dn" })?.value,
+           !dn.isEmpty {
+            return dn
+        }
+        return "磁力链接"
+    }
+}
+
 /// 磁力确认闸门：host 未就绪或已有确认窗时先把磁力按到达顺序暂存，逐个展示，不丢弃。
 final class MagnetConfirmationGate {
     private var ready = false
-    private var pending: [String] = []
+    private var pending: [MagnetRequest] = []
     private var active: String?
 
     var isReady: Bool { ready }
-    var pendingMagnets: [String] { pending }
+    var pendingMagnets: [String] { pending.map(\.magnet) }
     var activeMagnet: String? { active }
     var hasPending: Bool { !pending.isEmpty }
 
     /// 收到磁力：可立即展示时返回它，暂存或重复时返回 nil。
     @discardableResult
-    func receive(_ magnet: String) -> String? {
-        guard magnet != active, !pending.contains(magnet) else { return nil }
+    func receive(_ magnet: String, directory: String = "", speedLimit: Int64 = 0) -> MagnetRequest? {
+        guard magnet != active, !pending.contains(where: { $0.magnet == magnet }) else { return nil }
+        let request = MagnetRequest(magnet: magnet, directory: directory, speedLimit: speedLimit)
         guard ready, active == nil else {
-            pending.append(magnet)
+            pending.append(request)
             return nil
         }
         active = magnet
-        return magnet
+        return request
     }
 
-    func markReady() -> String? {
+    func markReady() -> MagnetRequest? {
         ready = true
         return takeNext()
     }
@@ -70,15 +88,15 @@ final class MagnetConfirmationGate {
         ready = false
     }
 
-    func finishActive() -> String? {
+    func finishActive() -> MagnetRequest? {
         active = nil
         return takeNext()
     }
 
-    private func takeNext() -> String? {
+    private func takeNext() -> MagnetRequest? {
         guard ready, active == nil, !pending.isEmpty else { return nil }
-        let magnet = pending.removeFirst()
-        active = magnet
-        return magnet
+        let request = pending.removeFirst()
+        active = request.magnet
+        return request
     }
 }

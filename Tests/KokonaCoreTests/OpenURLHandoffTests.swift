@@ -43,7 +43,7 @@ final class OpenURLHandoffTests: XCTestCase {
         XCTAssertNil(gate.receive(magnet), "暂存期间重复到达的同一磁力不得重复暂存")
         XCTAssertEqual(gate.pendingMagnets, [magnet])
 
-        XCTAssertEqual(gate.markReady(), magnet, "host 就绪后应展示暂存的磁力确认窗")
+        XCTAssertEqual(gate.markReady()?.magnet, magnet, "host 就绪后应展示暂存的磁力确认窗")
         XCTAssertTrue(gate.isReady)
         XCTAssertTrue(gate.pendingMagnets.isEmpty, "展示后暂存区应清空")
         XCTAssertEqual(gate.activeMagnet, magnet)
@@ -56,11 +56,28 @@ final class OpenURLHandoffTests: XCTestCase {
         let magnet = magnetA.absoluteString
 
         XCTAssertNil(gate.markReady())
-        XCTAssertEqual(gate.receive(magnet), magnet, "host 就绪后收到的磁力应直接展示")
+        XCTAssertEqual(gate.receive(magnet)?.magnet, magnet, "host 就绪后收到的磁力应直接展示")
         XCTAssertNil(gate.receive(magnet), "确认窗未结束前重复到达不得重复确认")
         XCTAssertNil(gate.finishActive(), "无后续暂存磁力时结束当前确认不应产生新展示")
         XCTAssertNil(gate.activeMagnet)
-        XCTAssertEqual(gate.receive(magnet), magnet, "当前确认结束后同一磁力可再次发起确认")
+        XCTAssertEqual(gate.receive(magnet)?.magnet, magnet, "当前确认结束后同一磁力可再次发起确认")
+    }
+
+    func testMagnetKeepsDirectoryAndSpeedThroughQueueAndIgnoresDuplicateOptions() {
+        let gate = MagnetConfirmationGate()
+        let a = magnetA.absoluteString
+        let b = magnetB.absoluteString
+        XCTAssertNil(gate.receive(a, directory: "/one", speedLimit: 524288))
+        XCTAssertNil(gate.receive(b, directory: "/two", speedLimit: 1048576))
+        XCTAssertNil(gate.receive(b, directory: "/duplicate", speedLimit: 2))
+        let first = gate.markReady()
+        XCTAssertEqual(first?.directory, "/one")
+        XCTAssertEqual(first?.speedLimit, 524288)
+        let second = gate.finishActive()
+        XCTAssertEqual(second?.directory, "/two")
+        XCTAssertEqual(second?.speedLimit, 1048576)
+        XCTAssertNil(gate.finishActive())
+        XCTAssertEqual(gate.receive(a)?.speedLimit, 0, "外部链接不能继承同一磁力上次的限速")
     }
 
     /// host 启动失败时保留暂存磁力，下次启动成功再展示。
@@ -75,7 +92,7 @@ final class OpenURLHandoffTests: XCTestCase {
         XCTAssertNil(gate.receive(magnet), "启动失败后仍应暂存且不重复")
         XCTAssertEqual(gate.pendingMagnets, [magnet])
 
-        XCTAssertEqual(gate.markReady(), magnet, "后续启动成功后应展示此前保留的磁力")
+        XCTAssertEqual(gate.markReady()?.magnet, magnet, "后续启动成功后应展示此前保留的磁力")
         XCTAssertTrue(gate.pendingMagnets.isEmpty)
     }
 
@@ -89,9 +106,9 @@ final class OpenURLHandoffTests: XCTestCase {
         XCTAssertNil(gate.receive(a), "暂存区内的重复磁力不得重复加入")
         XCTAssertEqual(gate.pendingMagnets, [a, b])
 
-        XCTAssertEqual(gate.markReady(), a, "就绪后先展示最早到达的磁力")
+        XCTAssertEqual(gate.markReady()?.magnet, a, "就绪后先展示最早到达的磁力")
         XCTAssertEqual(gate.pendingMagnets, [b])
-        XCTAssertEqual(gate.finishActive(), b, "当前确认结束后展示下一个暂存磁力")
+        XCTAssertEqual(gate.finishActive()?.magnet, b, "当前确认结束后展示下一个暂存磁力")
         XCTAssertNil(gate.finishActive(), "全部展示完毕后不再产生新展示")
         XCTAssertTrue(gate.pendingMagnets.isEmpty)
     }
@@ -104,15 +121,15 @@ final class OpenURLHandoffTests: XCTestCase {
         let c = magnetC.absoluteString
 
         XCTAssertNil(gate.markReady())
-        XCTAssertEqual(gate.receive(a), a, "首个磁力应立即展示")
+        XCTAssertEqual(gate.receive(a)?.magnet, a, "首个磁力应立即展示")
         XCTAssertNil(gate.receive(b), "A 正在确认时 B 不得直接覆盖展示")
         XCTAssertNil(gate.receive(c), "A 正在确认时 C 应进入暂存")
         XCTAssertEqual(gate.pendingMagnets, [b, c], "B、C 应按到达顺序暂存")
         XCTAssertEqual(gate.activeMagnet, a, "当前活动磁力仍应是 A")
 
-        XCTAssertEqual(gate.finishActive(), b, "确认 A 后应展示排队中的 B")
+        XCTAssertEqual(gate.finishActive()?.magnet, b, "确认 A 后应展示排队中的 B")
         XCTAssertEqual(gate.activeMagnet, b)
-        XCTAssertEqual(gate.finishActive(), c, "确认 B 后应展示排队中的 C")
+        XCTAssertEqual(gate.finishActive()?.magnet, c, "确认 B 后应展示排队中的 C")
         XCTAssertNil(gate.finishActive(), "全部展示完毕后不再产生新展示")
     }
 
@@ -125,8 +142,8 @@ final class OpenURLHandoffTests: XCTestCase {
 
         let deliver: (URL) -> Void = { url in
             guard url.scheme?.lowercased() == "magnet" else { return }
-            if let magnet = gate.receive(url.absoluteString) {
-                presented.append(magnet)
+            if let request = gate.receive(url.absoluteString) {
+                presented.append(request.magnet)
             }
         }
 
@@ -137,7 +154,7 @@ final class OpenURLHandoffTests: XCTestCase {
         XCTAssertTrue(presented.isEmpty, "host 未就绪前任何来源都不得展示确认窗")
         XCTAssertEqual(gate.pendingMagnets, [magnet])
 
-        if let first = gate.markReady() { presented.append(first) }
+        if let first = gate.markReady() { presented.append(first.magnet) }
         // 迟到的重复 onOpenURL 不得再次确认。
         deliver(magnetA)
 
