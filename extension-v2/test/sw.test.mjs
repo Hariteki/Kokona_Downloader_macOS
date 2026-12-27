@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { makeChrome } from './fake-chrome.mjs';
+import { postDownload } from '../lib/api.js';
 import { __resetForceAttachmentCache } from '../lib/dnr.js';
 import { FORCE_ATTACHMENT_EXTENSIONS, FORCE_ATTACHMENT_RULE_IDS } from '../lib/force-attachment.js';
 
@@ -83,6 +84,9 @@ async function startStub(opts = {}) {
         if (!keyOK()) return send(401, { ok: false });
         if (mode === 'busy') return send(423, { ok: false });
         if (mode === 'server-error') return send(500, { ok: false });
+        if (opts.downloadDelayMs) {
+          return setTimeout(() => send(200, { ok: true, gid: 'slow' }), opts.downloadDelayMs);
+        }
         return send(opts.duplicate ? 409 : 200, { ok: true, gid: 'g-' + requests.length, duplicate: !!opts.duplicate });
       }
       send(404, { ok: false });
@@ -958,4 +962,47 @@ test('强制附件：用户授权站点后自动补下规则', async () => {
   } finally {
     await stub.close();
   }
+});
+
+test('文件名预解析超过 5 秒仍能接管，浏览器不恢复下载', async () => {
+  const stub = await startStub({ downloadDelayMs: 5450 });
+  const chrome = bootChrome(stub);
+  try {
+    await bootWorker(chrome);
+    chrome.downloads.onCreated.__fire(makeDownloadItem({ url: fileUrl(stub, 'slow.bin') }));
+    assert.equal(await waitFor(() => chrome.__callsOf('downloads.cancel').length === 1, 9000), true);
+    assert.equal(stub.downloads().length, 1);
+    assert.equal(chrome.__callsOf('downloads.resume').length, 0);
+    assert.equal(chrome.__callsOf('notifications.create').length, 0);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('提交下载的超时覆盖响应体读取，并区分超时与离线', { timeout: 3000 }, async (t) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{"ok":');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  await assert.rejects(postDownload(base, '', {}, 150), { code: 'timeout' });
+});
+
+test('右键手动发送离线时不声称已经改用浏览器', async () => {
+  const stub = await startStub();
+  const chrome = bootChrome(stub);
+  await stub.close();
+  await bootWorker(chrome);
+  chrome.contextMenus.onClicked.__fire({ menuItemId: 'kokona-download', linkUrl: fileUrl(stub, 'manual.bin') }, {});
+  assert.equal(await waitFor(() => chrome.__callsOf('notifications.create').length > 0), true);
+  const note = chrome.__callsOf('notifications.create')[0].args[0];
+  assert.match(note.title, /未运行/);
+  assert.doesNotMatch(note.message, /浏览器/);
+  assert.equal(chrome.__callsOf('downloads.download').length, 0);
+  assert.equal(chrome.__callsOf('downloads.resume').length, 0);
 });

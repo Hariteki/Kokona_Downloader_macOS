@@ -3,7 +3,8 @@
 export const TIMEOUT_PING = 1500;
 export const TIMEOUT_KEY = 2500;
 export const TIMEOUT_PAIR = 30000;
-export const TIMEOUT_DOWNLOAD = 5000;
+// 客户端在建任务前会等待文件名探测（最多 6 秒），给探测和建任务留出余量。
+export const TIMEOUT_DOWNLOAD = 15000;
 
 class ApiError extends Error {
   constructor(code, message, status) {
@@ -13,11 +14,12 @@ class ApiError extends Error {
   }
 }
 
-async function withTimeout(url, options, ms) {
+async function withTimeout(url, options, ms, consume) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
-    return await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+    const resp = await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+    return consume ? await consume(resp) : resp;
   } finally {
     clearTimeout(timer);
   }
@@ -132,21 +134,25 @@ export async function patchSettings(base, secret, patch) {
 }
 
 /** 提交下载，返回 { status, body } 交给上层判定。 */
-export async function postDownload(base, secret, payload) {
-  let resp;
+export async function postDownload(base, secret, payload, timeoutMs = TIMEOUT_DOWNLOAD) {
   try {
-    resp = await withTimeout(base + '/api/download', {
+    return await withTimeout(base + '/api/download', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Kokona-Secret': secret || '',
       },
       body: JSON.stringify(payload),
-    }, TIMEOUT_DOWNLOAD);
-  } catch {
+    }, timeoutMs, async (resp) => {
+      let body = null;
+      try { body = await resp.json(); }
+      catch (e) { if (e.name === 'AbortError') throw e; }
+      return { status: resp.status, body };
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new ApiError('timeout', '客户端响应超时，请检查海兔任务列表，避免重复下载');
+    }
     throw offline();
   }
-  let body = null;
-  try { body = await resp.json(); } catch { /* 允许空响应体 */ }
-  return { status: resp.status, body };
 }

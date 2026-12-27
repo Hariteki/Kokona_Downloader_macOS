@@ -107,6 +107,8 @@ export function buildPayload({ url, referrer, filename, session }) {
 export function mapDownloadResponse(status, body) {
   const b = body || {};
   if (status === 200 || status === 201) {
+    // 只收到响应头或正文不可解析时不能取消浏览器下载。
+    if (b.ok !== true) return { ok: false, code: 'bad-body', message: '未能确认下载结果，请检查海兔任务列表' };
     return { ok: true, gid: b.gid || '', duplicate: b.duplicate === true, confirm: b.confirm === true };
   }
   if (status === 401) return { ok: false, code: 'unauthorized', message: '连接密钥错误，请点击工具栏图标重新粘贴密钥' };

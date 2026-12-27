@@ -169,7 +169,7 @@ async function manualSend(url, referrer) {
     return mapped;
   } catch (e) {
     await handleOffline(e);
-    return { ok: false, code: 'offline', message: e.message };
+    return { ok: false, code: e.code || 'offline', message: e.message };
   }
 }
 
@@ -248,7 +248,8 @@ async function handleCreated(item) {
   try {
     readySettings = await ensureKey(settings);
   } catch (e) {
-    await handleOffline(e);
+    // 未暂停过，原生下载仍由浏览器处理。
+    await handleOffline(e, true);
     return;
   }
 
@@ -277,8 +278,8 @@ async function handleCreated(item) {
     // 明确不支持分段（返回 'no'）就留给浏览器；探测失败（'unknown'）仍照常接管
     const verdict = await probeRangeSupport(item.url);
     if (verdict === 'no') {
-      await resumeDownload(item.id);
-      notify('海兔下载器', probeNotice(verdict));
+      const resumed = await resumeDownload(item.id);
+      notify('海兔下载器', resumed ? probeNotice(verdict) : '无法恢复浏览器下载，请检查下载状态');
       return;
     }
 
@@ -295,8 +296,8 @@ async function handleCreated(item) {
     }
     await cancelAndErase(item.id);
   } catch (e) {
-    await resumeDownload(item.id);
-    await handleOffline(e);
+    const resumed = await resumeDownload(item.id);
+    await handleOffline(e, resumed);
   } finally {
     if (ownsLock) inFlight.delete(key);
   }
@@ -341,8 +342,13 @@ async function recoverPausedDownloads() {
 
 /* ---------------- 状态与通知 ---------------- */
 
-async function handleOffline(e) {
-  notify('海兔客户端未运行', '已改用浏览器自带下载。请启动桌面客户端后重试。');
+async function handleOffline(e, browserRunning = false) {
+  if (e && e.code === 'timeout') {
+    notify('海兔下载器', (browserRunning ? '浏览器会继续下载。' : '') + e.message);
+    return;
+  }
+  const hint = browserRunning ? '浏览器会继续下载。' : '请检查下载状态后重试。';
+  notify('海兔客户端未运行', hint);
   await setBadge('off', e && e.code === 'unauthorized' ? '密钥错误' : '未连接');
 }
 

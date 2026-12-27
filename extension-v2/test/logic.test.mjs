@@ -80,7 +80,9 @@ test('buildPayload 用户显式给文件名才带', () => {
 });
 
 test('mapDownloadResponse 覆盖各状态码', () => {
-  assert.deepEqual(mapDownloadResponse(200, { gid: 'g1' }), { ok: true, gid: 'g1', duplicate: false, confirm: false });
+  assert.equal(mapDownloadResponse(200, null).ok, false);
+  assert.equal(mapDownloadResponse(200, { ok: false }).ok, false);
+  assert.deepEqual(mapDownloadResponse(200, { ok: true, gid: 'g1' }), { ok: true, gid: 'g1', duplicate: false, confirm: false });
   assert.equal(mapDownloadResponse(401, null).code, 'unauthorized');
   assert.equal(mapDownloadResponse(409, null).duplicate, true);
   assert.equal(mapDownloadResponse(409, null).ok, true);
