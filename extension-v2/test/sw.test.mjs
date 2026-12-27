@@ -245,7 +245,7 @@ test('Service Worker 唤醒时恢复上次遗留的暂停下载', async () => {
   const stub = await startStub();
   const chrome = bootChrome(stub, {
     session: { pausedDownloads: { '77': Date.now() } },
-    downloads: [{ id: 77, state: 'paused' }],
+    downloads: [{ id: 77, state: 'in_progress', paused: true }],
   });
   try {
     await bootWorker(chrome);
@@ -1005,4 +1005,66 @@ test('右键手动发送离线时不声称已经改用浏览器', async () => {
   assert.doesNotMatch(note.message, /浏览器/);
   assert.equal(chrome.__callsOf('downloads.download').length, 0);
   assert.equal(chrome.__callsOf('downloads.resume').length, 0);
+});
+
+test('唤醒时只恢复仍在暂停的下载，保留查询或恢复失败的记录', async () => {
+  const chrome = makeChrome({
+    session: { pausedDownloads: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 } },
+    downloads: [
+      { id: 2, state: 'in_progress', paused: true },
+      { id: 3, state: 'complete', paused: false },
+      { id: 4, state: 'in_progress', paused: false },
+    ],
+  });
+  const search = chrome.downloads.search;
+  chrome.downloads.search = async (q) => {
+    if (q.id === 1) throw new Error('search failed');
+    return search(q);
+  };
+  const attempts = [];
+  chrome.downloads.resume = async (id) => {
+    attempts.push(id);
+    throw new Error('resume failed');
+  };
+  await bootWorker(chrome);
+  const records = () => chrome.storage.session.data.pausedDownloads;
+  assert.equal(await waitFor(() => !records()[5]), true);
+  assert.deepEqual(attempts, [2]);
+  assert.deepEqual(Object.keys(records()), ['1', '2']);
+
+  const retry = makeChrome({
+    session: chrome.storage.session.data,
+    downloads: [{ id: 2, state: 'in_progress', paused: true }],
+  });
+  await bootWorker(retry);
+  assert.equal(await waitFor(() => !retry.storage.session.data.pausedDownloads['2']), true);
+  assert.deepEqual(retry.__callsOf('downloads.resume').map((c) => c.args[0]), [2]);
+});
+
+test('小文件暂停失败或已完成时保留下载历史，转发期间完成也不清理', async () => {
+  const stub = await startStub();
+  try {
+    for (const phase of ['pause-error', 'completed', 'completed-late']) {
+      const chrome = bootChrome(stub);
+      if (phase === 'pause-error') {
+        chrome.downloads.pause = async () => { throw new Error('not active'); };
+      }
+      let checks = 0;
+      chrome.downloads.search = async ({ id }) => {
+        const active = phase === 'completed-late' && checks++ === 0;
+        return [{ id, state: active ? 'in_progress' : 'complete', paused: active }];
+      };
+      await bootWorker(chrome);
+      chrome.downloads.onCreated.__fire(makeDownloadItem({ url: fileUrl(stub, phase + '.bin') }));
+      assert.equal(await waitFor(() => {
+        const records = chrome.storage.session.data.pausedDownloads;
+        return records && !records['42'];
+      }), true);
+      assert.equal(stub.downloads().length, phase === 'completed-late' ? 1 : 0);
+      assert.equal(chrome.__callsOf('downloads.cancel').length, 0);
+      assert.equal(chrome.__callsOf('downloads.erase').length, 0);
+    }
+  } finally {
+    await stub.close();
+  }
 });

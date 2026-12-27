@@ -99,7 +99,6 @@ chrome.runtime.onStartup.addListener(async () => {
   await setupMenus();
   await syncForceAttachment({ force: true });
   await refreshBadge();
-  await recoverPausedDownloads();
 });
 
 // 站点权限变化会影响 DNR 规则是否生效，需要重新同步
@@ -257,8 +256,10 @@ async function handleCreated(item) {
   try {
     // 立刻暂停浏览器下载，免得转发期间先下完；暂停只停传输，失败可原样恢复。先记录暂停项供 SW 回收后恢复。
     await addPausedDownload(item.id);
-    if (!(await pauseDownload(item.id))) {
+    // 配对和校验期间小文件可能已完成，暂停失败或已结束都不能再建任务。
+    if (!(await pauseDownload(item.id)) || !(await isStillInProgress(item.id))) {
       await removePausedDownload(item.id);
+      return;
     }
 
     // 开关以客户端为准，客户端不可达时退回本地
@@ -311,15 +312,26 @@ async function pauseDownload(id) {
 
 async function resumeDownload(id) {
   if (typeof id !== 'number') return false;
-  try { await chrome.downloads.resume(id); return true; } catch { return false; }
-  finally { await removePausedDownload(id); }
+  try { await chrome.downloads.resume(id); } catch { return false; }
+  await removePausedDownload(id);
+  return true;
+}
+
+async function isStillInProgress(id) {
+  const [item] = await chrome.downloads.search({ id });
+  return item?.state === 'in_progress';
 }
 
 async function cancelAndErase(id) {
   if (typeof id !== 'number') return;
-  try { await chrome.downloads.cancel(id); } catch { /* 可能已结束 */ }
-  try { await chrome.downloads.erase({ id }); } catch { /* 忽略 */ }
-  await removePausedDownload(id);
+  // 等客户端受理时状态可能变化。已经完成的下载保留浏览器历史。
+  try {
+    if (await isStillInProgress(id)) {
+      await chrome.downloads.cancel(id);
+      try { await chrome.downloads.erase({ id }); } catch { /* 忽略 */ }
+    }
+    await removePausedDownload(id);
+  } catch { /* 查询或取消失败，保留暂停记录供下次唤醒恢复 */ }
 }
 
 async function recoverPausedDownloads() {
@@ -327,16 +339,12 @@ async function recoverPausedDownloads() {
   try { ids = await pausedDownloadIds(); } catch { return; }
   for (const id of ids) {
     try {
-      let item = null;
-      try {
-        const found = await chrome.downloads.search({ id });
-        item = Array.isArray(found) ? found[0] : null;
-      } catch { item = null; }
-      if (item && item.state === 'paused') {
+      const [item] = await chrome.downloads.search({ id });
+      if (item?.state === 'in_progress' && item.paused) {
         await chrome.downloads.resume(id);
       }
-    } catch { /* 单项失败不影响其他项 */ }
-    await removePausedDownload(id);
+      await removePausedDownload(id);
+    } catch { /* 查询或恢复失败，保留记录供下次唤醒重试 */ }
   }
 }
 

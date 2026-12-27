@@ -65,7 +65,8 @@ export function makeChrome(options = {}) {
       erase: async (q) => record('downloads.erase', [q]),
       search: async (q) => {
         record('downloads.search', [q]);
-        const list = Array.isArray(options.downloads) ? options.downloads : [];
+        if (!options.downloads) return [{ id: q.id, state: 'in_progress', paused: true }];
+        const list = options.downloads;
         return list.filter((d) => !q || q.id === undefined || d.id === q.id);
       },
     },
