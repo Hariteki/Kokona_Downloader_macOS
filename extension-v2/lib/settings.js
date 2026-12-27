@@ -49,23 +49,6 @@ export async function getSessionStart() {
   return now;
 }
 
-/** 最近转发记录，写入时顺带清理 5 分钟前的旧记录。 */
-export async function recentForwards() {
-  const obj = await chrome.storage.session.get(KEY_RECENT);
-  return (obj && obj[KEY_RECENT]) || {};
-}
-
-export async function markForwarded(key) {
-  const now = Date.now();
-  const map = await recentForwards();
-  const next = {};
-  for (const [k, at] of Object.entries(map)) {
-    if (now - at < 5 * 60 * 1000) next[k] = at;
-  }
-  next[key] = now;
-  await chrome.storage.session.set({ [KEY_RECENT]: next });
-}
-
 /** 记一次「这次别接管」：右键选了浏览器下载后，让紧接着的那条 onCreated 直接放行。 */
 export async function addBypass(key) {
   if (!key) return;
@@ -91,30 +74,49 @@ export async function consumeBypass(key) {
   return Date.now() - at < BYPASS_TTL_MS;
 }
 
-/* ---------------- 被扩展暂停的浏览器下载（SW 回收后恢复用） ---------------- */
+/* ---------------- 接管中的浏览器下载（SW 重启后继续收尾） ---------------- */
 
-/** 记录被扩展暂停、尚未完成转发的下载 id；SW 被回收后下次唤醒据此恢复。 */
-export async function addPausedDownload(id) {
-  if (typeof id !== 'number') return;
-  const obj = await chrome.storage.session.get(KEY_PAUSED_DOWNLOADS);
-  const map = Object.assign({}, (obj && obj[KEY_PAUSED_DOWNLOADS]) || {});
-  map[String(id)] = Date.now();
-  await chrome.storage.session.set({ [KEY_PAUSED_DOWNLOADS]: map });
+const RECENT_WINDOW_MS = 5 * 60 * 1000;
+let captureWrites = Promise.resolve();
+
+function pendingMap(data) {
+  const saved = data[KEY_PAUSED_DOWNLOADS];
+  return { ...saved };
 }
 
-export async function removePausedDownload(id) {
-  if (typeof id !== 'number') return;
-  const obj = await chrome.storage.session.get(KEY_PAUSED_DOWNLOADS);
-  const map = Object.assign({}, (obj && obj[KEY_PAUSED_DOWNLOADS]) || {});
-  if (!(String(id) in map)) return;
-  delete map[String(id)];
-  await chrome.storage.session.set({ [KEY_PAUSED_DOWNLOADS]: map });
+export async function pendingDownloads() {
+  return pendingMap(await chrome.storage.session.get([KEY_PAUSED_DOWNLOADS, KEY_RECENT]));
 }
 
-export async function pausedDownloadIds() {
-  const obj = await chrome.storage.session.get(KEY_PAUSED_DOWNLOADS);
-  const map = (obj && obj[KEY_PAUSED_DOWNLOADS]) || {};
-  return Object.keys(map).map((k) => Number(k)).filter((n) => Number.isFinite(n));
+/**
+ * 暂停前登记 resume；客户端接单后改为 cancel；收尾成功才删除。
+ * 同一 SW 内串行读改写，防止并发下载互相覆盖。只按下载 ID 防回放，不拦同 URL 的新下载。
+ */
+export function setDownloadAction(id, action) {
+  const write = captureWrites.then(async () => {
+    if (!Number.isInteger(id)) return false;
+    const data = await chrome.storage.session.get([KEY_PAUSED_DOWNLOADS, KEY_RECENT]);
+    const pending = pendingMap(data);
+    const recent = data[KEY_RECENT] || {};
+    const key = 'download:' + id;
+    const now = Date.now();
+    const patch = { [KEY_PAUSED_DOWNLOADS]: pending };
+    if (action === 'resume') {
+      if (id in pending || now - recent[key] < RECENT_WINDOW_MS) return false;
+      pending[id] = 'resume';
+    } else if (action === 'cancel') {
+      pending[id] = 'cancel';
+      const kept = Object.fromEntries(Object.entries(recent).filter(([, at]) => now - at < RECENT_WINDOW_MS));
+      kept[key] = now;
+      patch[KEY_RECENT] = kept;
+    } else {
+      delete pending[id];
+    }
+    await chrome.storage.session.set(patch);
+    return true;
+  });
+  captureWrites = write.catch(() => {});
+  return write;
 }
 
 /* ---------------- 「本网站不接管」名单（持久，storage.local） ---------------- */

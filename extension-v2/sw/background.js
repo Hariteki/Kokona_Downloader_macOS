@@ -8,7 +8,7 @@ import { ping, verifyKey, postDownload, pair } from '../lib/api.js';
 import {
   loadSettings, saveSettings, getSessionStart,
   addBypass, consumeBypass, siteBypassList, setSiteBypass, getInstallId,
-  addPausedDownload, removePausedDownload, pausedDownloadIds,
+  pendingDownloads, setDownloadAction,
 } from '../lib/settings.js';
 import { collectSession, hasHostAccess, requestHostAccess } from '../lib/cookies.js';
 import { resolveAutoCapture, invalidateInterceptCache, writeIntercept, reconcileIntercept, peekInterceptCache } from '../lib/intercept.js';
@@ -20,7 +20,7 @@ const MENU_BROWSER = 'kokona-browser';
 const MENU_PAGE = 'kokona-download-page';
 
 /** 正在转发中的键（内存锁），挡住同一 SW 内的并发重复项。 */
-const inFlight = new Set();
+const inFlight = new Map();
 
 /* ---------------- 自动配对 ---------------- */
 
@@ -240,9 +240,8 @@ async function handleCreated(item) {
   // 先做纯本地判定（不查客户端）：URL 能不能接、是不是历史回放
   if (!shouldCapture(item, { ...settings, autoCapture: true }, sessionStart)) return;
 
-  const key = urlKey(item.url);
   // 右键选了「用浏览器下载」：一次性放行，不转发也不取消
-  if (await consumeBypass(key)) return;
+  if (await consumeBypass(urlKey(item.url))) return;
 
   // 客户端明确关着接管：不碰浏览器下载
   const cachedIntercept = await peekInterceptCache();
@@ -258,47 +257,38 @@ async function handleCreated(item) {
     return;
   }
 
+  // 同一个 onCreated 可能回放，先认领 ID，再暂停浏览器。
+  if (!(await setDownloadAction(item.id, 'resume'))) return;
+  if (!(await pauseDownload(item.id))) {
+    await setDownloadAction(item.id, null);
+    return;
+  }
+
+  // 内存中按完整地址合并请求，避免不同地址误用同一份接单结果。
+  const key = item.url.split('#', 1)[0];
   let ownsLock = false;
   try {
-    // 立刻暂停浏览器下载，免得转发期间先下完；暂停只停传输，失败可原样恢复。先记录暂停项供 SW 回收后恢复。
-    await addPausedDownload(item.id);
-    // 配对和校验期间小文件可能已完成，暂停失败或已结束都不能再建任务。
-    if (!(await pauseDownload(item.id)) || !(await isStillInProgress(item.id))) {
-      await removePausedDownload(item.id);
+    // 小文件可能已完成；用户自行恢复的下载也不再接管。
+    if (!(await isPaused(item.id))) {
+      await setDownloadAction(item.id, null);
       return;
     }
-
-    // 开关以客户端为准，客户端不可达时退回本地
     const intercept = await resolveAutoCapture(readySettings);
     if (!intercept.enabled) {
       await resumeDownload(item.id);
       return;
     }
 
-    // has 与 add 之间不能有 await，否则两个并发项会同时通过检查
-    if (inFlight.has(key)) { await cancelAndErase(item.id); return; }
-    inFlight.add(key);
-    ownsLock = true;
-
-    const session = await collectSession(item.url);
-
-    // 明确不支持分段（返回 'no'）就留给浏览器；探测失败（'unknown'）仍照常接管
-    const verdict = await probeRangeSupport(item.url);
-    if (verdict === 'no') {
-      const resumed = await resumeDownload(item.id);
-      notify('海兔下载器', resumed ? probeNotice(verdict) : '无法恢复浏览器下载，请检查下载状态');
-      return;
+    // 并发点击同一链接只转发一次。等到客户端确认接单，才能取消其他浏览器下载。
+    if (!inFlight.has(key)) {
+      inFlight.set(key, forwardDownload(item, readySettings));
+      ownsLock = true;
     }
-
-    const payload = buildPayload({ url: item.url, referrer: item.referrer, session });
-    const { status, body } = await postDownload(baseUrl(readySettings), readySettings.secret, payload);
-    const mapped = mapDownloadResponse(status, body);
-
+    const mapped = await inFlight.get(key);
     if (!mapped.ok) {
-      // 失败绝不动浏览器下载：恢复暂停，宁可让浏览器下
-      await resumeDownload(item.id);
-      notify('海兔下载器', mapped.message);
-      await refreshBadge();
+      const resumed = await resumeDownload(item.id);
+      notify('海兔下载器', resumed ? mapped.message : '无法恢复浏览器下载，请检查下载状态');
+      if (mapped.code !== 'no-range') await refreshBadge();
       return;
     }
     await cancelAndErase(item.id);
@@ -310,47 +300,67 @@ async function handleCreated(item) {
   }
 }
 
-/** 暂停浏览器下载（只停传输，条目还在）；失败静默返回 false。 */
+async function forwardDownload(item, settings) {
+  const session = await collectSession(item.url);
+  const verdict = await probeRangeSupport(item.url);
+  if (verdict === 'no') return { ok: false, code: 'no-range', message: probeNotice(verdict) };
+  const payload = buildPayload({ url: item.url, referrer: item.referrer, session });
+  const { status, body } = await postDownload(baseUrl(settings), settings.secret, payload);
+  return mapDownloadResponse(status, body);
+}
+
 async function pauseDownload(id) {
-  if (typeof id !== 'number') return false;
   try { await chrome.downloads.pause(id); return true; } catch { return false; }
 }
 
 async function resumeDownload(id) {
-  if (typeof id !== 'number') return false;
-  try { await chrome.downloads.resume(id); } catch { return false; }
-  await removePausedDownload(id);
-  return true;
-}
-
-async function isStillInProgress(id) {
-  const [item] = await chrome.downloads.search({ id });
-  return item?.state === 'in_progress';
-}
-
-async function cancelAndErase(id) {
-  if (typeof id !== 'number') return;
-  // 等客户端受理时状态可能变化。已经完成的下载保留浏览器历史。
   try {
-    if (await isStillInProgress(id)) {
-      await chrome.downloads.cancel(id);
-      try { await chrome.downloads.erase({ id }); } catch { /* 忽略 */ }
+    await chrome.downloads.resume(id);
+    await setDownloadAction(id, null);
+    return true;
+  } catch { return false; }
+}
+
+async function isPaused(id) {
+  const [item] = await chrome.downloads.search({ id });
+  return item?.state === 'in_progress' && item.paused;
+}
+
+async function cancelAndErase(id, retry = false) {
+  // 接单后绝不回到恢复分支。查询或取消失败时，下次唤醒继续取消。
+  if (!retry) {
+    try { await setDownloadAction(id, 'cancel'); }
+    catch {
+      // 存储异常时仍尝试取消，并尽量清掉旧的恢复指令。
+      try { await setDownloadAction(id, null); } catch { /* 存储不可用 */ }
     }
-    await removePausedDownload(id);
-  } catch { /* 查询或取消失败，保留暂停记录供下次唤醒恢复 */ }
+  }
+  try {
+    if (await isPaused(id)) {
+      await chrome.downloads.cancel(id);
+      // 查询与取消之间也可能完成，清理时再按状态过滤。
+      try { await chrome.downloads.erase({ id, state: 'interrupted' }); } catch { /* 仅保留历史 */ }
+    }
+  } catch {
+    if (!retry) notify('海兔下载器', '客户端已接单，未能取消浏览器下载，请检查下载状态');
+    return;
+  }
+  try { await setDownloadAction(id, null); } catch { /* 下次唤醒时复查 */ }
 }
 
 async function recoverPausedDownloads() {
-  let ids = [];
-  try { ids = await pausedDownloadIds(); } catch { return; }
-  for (const id of ids) {
+  const pending = await pendingDownloads();
+  for (const [key, action] of Object.entries(pending)) {
+    const id = Number(key);
+    if (!Number.isInteger(id)) continue;
+    if (action === 'cancel') {
+      await cancelAndErase(id, true);
+      continue;
+    }
     try {
-      const [item] = await chrome.downloads.search({ id });
-      if (item?.state === 'in_progress' && item.paused) {
-        await chrome.downloads.resume(id);
-      }
-      await removePausedDownload(id);
-    } catch { /* 查询或恢复失败，保留记录供下次唤醒重试 */ }
+      if (await isPaused(id)) await chrome.downloads.resume(id);
+      await setDownloadAction(id, null);
+    } catch { /* 恢复失败，保留记录供下次唤醒重试 */ }
   }
 }
 
