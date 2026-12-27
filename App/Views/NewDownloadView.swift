@@ -36,6 +36,7 @@ struct NewDownloadView: View {
                             .allowsHitTesting(false)
                     }
                     TextEditor(text: $urlsText)
+                        .disabled(submitting)
                         .font(.system(size: 12, design: .monospaced))
                         .scrollContentBackground(.hidden)
                         .padding(5)
@@ -149,10 +150,12 @@ struct NewDownloadView: View {
         let conns = connections
         let speed = speedText
         Task { @MainActor in
-            let err = await state.addDownloads(urlsText: text, directory: dir, connections: conns, speedLimitMBText: speed)
+            let failure = await state.addDownloads(urlsText: text, directory: dir, connections: conns,
+                                                   speedLimitMBText: speed)
             submitting = false
-            if let err {
-                errorText = err
+            if let failure {
+                errorText = failure.message
+                if let retryText = failure.retryText { urlsText = retryText }
             } else {
                 dismiss()
             }

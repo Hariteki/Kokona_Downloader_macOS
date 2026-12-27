@@ -400,57 +400,28 @@ final class AppState: ObservableObject {
 
     // MARK: - 新建下载
 
-    func addDownloads(urlsText: String, directory: String?, connections: Int, speedLimitMBText: String) async -> String? {
-        var seen = Set<String>()
-        let lines = urlsText.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .filter { seen.insert($0).inserted }
-        guard !lines.isEmpty else { return "请输入至少一个下载地址" }
+    func addDownloads(urlsText: String, directory: String?, connections: Int,
+                      speedLimitMBText: String) async -> (message: String, retryText: String?)? {
         guard let speedLimit = Format.mbPerSecond(from: speedLimitMBText) else {
-            return "限速格式不正确：请输入 MB/s 数字或留空"
+            return ("限速格式不正确：请输入 MB/s 数字或留空", nil)
         }
         let trimmedDir = directory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let dirArg = trimmedDir.isEmpty ? nil : trimmedDir
-
-        var errors: [String] = []
-        var normal: [String] = []
-        var magnets: [String] = []
-        for line in lines {
+        var pendingMagnet: String?
+        let failure = await NewDownloadBatch.submit(urlsText, confirmMagnet: { pendingMagnet = $0 }) { line in
             if line.lowercased().hasPrefix("magnet:") {
-                magnets.append(line)
-                continue
-            }
-            guard let url = URL(string: line), let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" || scheme == "ftp",
-                  let host = url.host, !host.isEmpty else {
-                errors.append("不支持的下载地址：\(line)")
-                continue
-            }
-            normal.append(line)
-        }
-
-        for line in normal {
-            do {
-                _ = try await host.addTask(urls: [line], directory: dirArg, connections: connections, speedLimit: speedLimit)
-            } catch {
-                errors.append(error.localizedDescription)
+                _ = try await self.host.addMagnet(line, directory: dirArg, speedLimit: speedLimit)
+            } else {
+                _ = try await self.host.addTask(urls: [line], directory: dirArg, connections: connections,
+                                                speedLimit: speedLimit)
             }
         }
-        if magnets.count == 1 && normal.isEmpty && errors.isEmpty {
-            // 走确认闸门：并发到达的磁力排队，不覆盖当前确认窗
-            handleMagnet(magnets[0], directory: dirArg, speedLimit: speedLimit)
+        if let pendingMagnet {
+            handleMagnet(pendingMagnet, directory: dirArg, speedLimit: speedLimit)
             return nil
         }
-        for magnet in magnets {
-            do {
-                _ = try await host.addMagnet(magnet, directory: dirArg, speedLimit: speedLimit)
-            } catch {
-                errors.append(error.localizedDescription)
-            }
-        }
         await refreshNow()
-        return errors.isEmpty ? nil : errors.joined(separator: "\n")
+        return failure
     }
 
     // MARK: - 磁力确认
