@@ -161,9 +161,10 @@ final class AppState: ObservableObject {
                 self?.settings = newSettings
             }
         }
-        host.api.onMagnetConfirmRequested = { [weak self] magnet in
+        host.api.onMagnetDownloadRequested = { [weak self] request in
+            guard let magnet = request.urls.first else { return }
             Task { @MainActor [weak self] in
-                self?.handleMagnet(magnet)
+                self?.handleMagnet(magnet, directory: request.directory, speedLimit: request.speedLimit)
             }
         }
         host.api.onDuplicateTaskNoticeRequested = { [weak self] names in

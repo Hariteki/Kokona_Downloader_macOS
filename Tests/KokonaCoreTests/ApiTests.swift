@@ -592,6 +592,24 @@ final class ApiServiceTests: XCTestCase {
         }
     }
 
+    func testSingleMagnetConfirmationRetainsDirectoryAndRate() async throws {
+        try await withApiEnv { env in
+            let magnet = "magnet:?xt=urn:btih:" + String(repeating: "a", count: 40)
+            let seen = AtomicBox<NewTaskRequest?>(nil)
+            env.api.onMagnetDownloadRequested = { seen.set($0) }
+            let resp = try await env.sendJSON("POST", "/api/download",
+                                               ["url": magnet, "dir": env.downloadDir, "speedLimit": 262144])
+            XCTAssertEqual(resp.status, 200)
+            XCTAssertEqual(env.jsonDict(resp.data)["confirm"] as? Bool, true)
+            let request = try XCTUnwrap(seen.get())
+            XCTAssertEqual(request.urls, [magnet])
+            XCTAssertEqual(request.speedLimit, 262144)
+            let directory = try XCTUnwrap(request.directory)
+            XCTAssertEqual(URL(fileURLWithPath: directory).resolvingSymlinksInPath().path,
+                           URL(fileURLWithPath: env.downloadDir).resolvingSymlinksInPath().path)
+        }
+    }
+
     func testSingleMagnetReturnsConfirmWithoutCreatingTask() async throws {
         try await withApiEnv { env in
             let magnet = "magnet:?xt=urn:btih:" + String(repeating: "a", count: 40) + "&dn=confirm-test"

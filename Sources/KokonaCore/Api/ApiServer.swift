@@ -194,6 +194,7 @@ public final class ApiServer: @unchecked Sendable {
     private var running = false
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var magnetConfirmHandler: ((String) -> Void)?
+    private var magnetDownloadHandler: ((NewTaskRequest) -> Void)?
     private var duplicateNoticeHandler: ((String) -> Void)?
     private var pairConfirmHandler: (@Sendable (String) async -> Bool)?
     public let pairing: ExtensionPairingStore
@@ -208,6 +209,17 @@ public final class ApiServer: @unchecked Sendable {
         }
         set {
             lock.lock(); pairConfirmHandler = newValue; lock.unlock()
+        }
+    }
+
+    /// 需要保留目录和限速的确认入口。未订阅时兼容只接收链接的回调。
+    public var onMagnetDownloadRequested: ((NewTaskRequest) -> Void)? {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return magnetDownloadHandler
+        }
+        set {
+            lock.lock(); magnetDownloadHandler = newValue; lock.unlock()
         }
     }
 
@@ -660,7 +672,11 @@ public final class ApiServer: @unchecked Sendable {
         // 单条磁力不静默建任务，交给 UI 确认窗口
         if magnets.count == 1 && normal.isEmpty {
             log?("API 收到磁力链接，等待用户在确认窗口确认: \(LogSanitizer.redactMagnet(magnets[0]))")
-            notifyMagnetConfirm(magnets[0])
+            if let handler = onMagnetDownloadRequested {
+                handler(NewTaskRequest(urls: magnets, directory: dir, speedLimit: max(0, limit)))
+            } else {
+                onMagnetConfirmRequested?(magnets[0])
+            }
             return jsonResponse(200, DownloadPayload(confirm: true), headers: cors)
         }
 
@@ -863,11 +879,6 @@ public final class ApiServer: @unchecked Sendable {
         if ApiServer.fixedTimeEquals(token, settings.currentSettings.apiSecret) { return true }
         // 扩展专用令牌：权限同全局密钥，但可单独吊销
         return pairing.validate(token)
-    }
-
-    private func notifyMagnetConfirm(_ magnet: String) {
-        let handler = onMagnetConfirmRequested
-        handler?(magnet)
     }
 
     private func notifyDuplicateTask(_ names: String) {
