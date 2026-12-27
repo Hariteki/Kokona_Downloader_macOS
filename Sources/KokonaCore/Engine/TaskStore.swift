@@ -120,6 +120,14 @@ public final class TaskStore: @unchecked Sendable {
         scheduleSave()
     }
 
+    func markSegmentStarted(_ gid: String) {
+        lock.lock()
+        guard metas[gid]?.awaitingFirstStart == true else { lock.unlock(); return }
+        metas[gid]?.awaitingFirstStart = nil
+        lock.unlock()
+        scheduleSave()
+    }
+
     public func updateSpeedLimit(_ gid: String, _ limit: Int64) {
         lock.lock()
         guard var m = metas[gid] else { lock.unlock(); return }

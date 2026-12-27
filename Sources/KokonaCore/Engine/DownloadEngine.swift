@@ -96,7 +96,8 @@ public final class DownloadEngine: @unchecked Sendable {
                                   log: safeLog,
                                   maxConcurrent: config.maxConcurrentDownloads,
                                   partsDir: config.segmentPartsDir ?? config.defaultDownloadDir,
-                                  http2: config.http2Enabled)
+                                  http2: config.http2Enabled,
+                                  onStarted: { gid in store?.markSegmentStarted(gid) })
         self.seg.setGlobalLimit(bytesPerSecond: max(0, config.globalSpeedLimit))
         if let store {
             if store.recoveryWriteBlocked {
@@ -870,9 +871,14 @@ public final class DownloadEngine: @unchecked Sendable {
                                 urls: r.urls, referer: r.referer, headers: r.headers,
                                 addedAt: task.addedAt, isBt: false, dir: task.dir,
                                 speedLimit: r.speedLimit)
+            meta.awaitingFirstStart = seg.awaitingFirstStart(gid) ? true : nil
             meta.segmentConnections = r.connections
             meta.segmentAllowOverwriteExisting = r.allowOverwriteExisting
             store?.addMeta(gid, meta: meta)
+            // 队列可能在检查后、写入元数据前补位，补清启动标记。
+            if meta.awaitingFirstStart == true && !seg.awaitingFirstStart(gid) {
+                store?.markSegmentStarted(gid)
+            }
             log?("[seg] 接管下载 \(LogSanitizer.redactURL(r.urls.first ?? "")) → \(gid) (taskNumber=\(number))")
             invalidateSnapshot()
             return task

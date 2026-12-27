@@ -71,10 +71,13 @@ public final class SegmentTaskManager: @unchecked Sendable {
     private var globalLimit: Int64 = 0
     private var maxConcurrent: Int
     private let http2: Bool
+    private let onStarted: (@Sendable (String) -> Void)?
     private var defaultDirOverride: String?
 
     public init(defaultDir: String, defaultConnections: Int, log: (@Sendable (String) -> Void)? = nil,
-                maxConcurrent: Int = 3, partsDir: String? = nil, http2: Bool = false) {
+                maxConcurrent: Int = 3, partsDir: String? = nil, http2: Bool = false,
+                onStarted: (@Sendable (String) -> Void)? = nil) {
+        self.onStarted = onStarted
         self.defaultDir = defaultDir
         self.defaultConnections = defaultConnections
         self.log = log.map { LogSanitizer.wrapSink($0) }
@@ -376,6 +379,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         }
         entry.setRunner(runner)
         lock.unlock()
+        onStarted?(entry.gid)
         applyFairShare()
     }
 
@@ -484,7 +488,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
 
     private func pausedEntries() -> [Entry] {
         lock.lock(); defer { lock.unlock() }
-        return tasks.values.filter { $0.state == .paused }
+        return tasks.values.filter { $0.state == .paused }.sorted { $0.info.taskNumber < $1.info.taskNumber }
     }
 
     /// 认领成功后的启动流程：先等上一个 runner 退出（它还握着 .kdpart），再提交认领并启动。
@@ -516,6 +520,12 @@ public final class SegmentTaskManager: @unchecked Sendable {
         if let extra = incoming.extraOptions, !extra.isEmpty { merged.extraOptions = extra }
         if incoming.allowOverwriteExisting { merged.allowOverwriteExisting = true }
         return merged
+    }
+
+    func awaitingFirstStart(_ gid: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = tasks[gid] else { return false }
+        return entry.getRunner() == nil
     }
 
     func currentRequest(for gid: String) -> NewTaskRequest? {
@@ -632,9 +642,13 @@ public final class SegmentTaskManager: @unchecked Sendable {
                     } catch { log?("[seg] 断点迁移失败（该任务将无法续传）: \(error.localizedDescription)") }
                 }
             }
-            guard FileManager.default.fileExists(atPath: part) else { continue }
+            let hasPart = FileManager.default.fileExists(atPath: part)
+            if !hasPart {
+                guard m.awaitingFirstStart == true, m.finalState == nil, let url = m.urls.first,
+                      Self.handles(url) else { continue }
+            }
 
-            let st = SegmentHttpDownloader.tryLoadState(part + ".state.json")
+            let st = hasPart ? SegmentHttpDownloader.tryLoadState(part + ".state.json") : nil
             let total = st?.totalLength ?? 0
             let completed = st?.segments.reduce(0) { $0 + min($1.written, max(0, $1.end - $1.start)) } ?? 0
 
@@ -750,6 +764,8 @@ public struct TaskMeta: Codable, Sendable {
     public var infoHash: String?
     /// 创建时的连接数，重启恢复用；旧状态文件无此键时为 nil。
     var segmentConnections: Int?
+    /// 仅从未启动的分段任务允许在无断点时恢复。旧记录不含此标记。
+    var awaitingFirstStart: Bool?
     /// 创建时的覆盖策略；旧状态文件无此键时为 nil，按 false 处理。
     var segmentAllowOverwriteExisting: Bool?
 
