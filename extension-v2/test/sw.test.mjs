@@ -486,7 +486,7 @@ test('「不接管」只放行一次：同链接的新下载仍会被接管', as
     chrome.contextMenus.onClicked.__fire({ menuItemId: 'kokona-browser', linkUrl: url }, { url: 'https://example.com/p' });
     assert.equal(await waitFor(() => chrome.__callsOf('downloads.download').length === 1), true);
 
-    chrome.downloads.onCreated.__fire(makeDownloadItem({ id: 82, url }));
+    chrome.downloads.onCreated.__fire(makeDownloadItem({ id: 82, url, byExtensionId: chrome.runtime.id }));
     await wait(400);
     assert.equal(stub.downloads().length, 0, '放行项被转发了');
 
@@ -1064,6 +1064,22 @@ test('小文件暂停失败或已完成时保留下载历史，转发期间完�
       assert.equal(chrome.__callsOf('downloads.cancel').length, 0);
       assert.equal(chrome.__callsOf('downloads.erase').length, 0);
     }
+  } finally {
+    await stub.close();
+  }
+});
+
+test('右键浏览器下载发起失败不会放行下一次同链接下载', async () => {
+  const stub = await startStub();
+  const chrome = bootChrome(stub);
+  try {
+    chrome.downloads.download = async () => { throw new Error('download failed'); };
+    await bootWorker(chrome);
+    const url = fileUrl(stub, 'retry.bin');
+    chrome.contextMenus.onClicked.__fire({ menuItemId: 'kokona-browser', linkUrl: url }, {});
+    assert.equal(await waitFor(() => chrome.__callsOf('notifications.create').length === 1), true);
+    chrome.downloads.onCreated.__fire(makeDownloadItem({ id: 84, url }));
+    assert.equal(await waitFor(() => stub.downloads().length === 1), true);
   } finally {
     await stub.close();
   }

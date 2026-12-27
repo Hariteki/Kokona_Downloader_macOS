@@ -142,10 +142,12 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 /** 「不接管」：先记入一次性放行名单再交给浏览器下载，onCreated 可能比 download() 的 Promise 更早到达。 */
 async function browserDownload(url) {
-  await addBypass(urlKey(url));
+  const key = urlKey(url);
+  await addBypass(key);
   try {
     await chrome.downloads.download({ url, conflictAction: 'uniquify' });
   } catch (e) {
+    await consumeBypass(key);
     notify('海兔下载器', '浏览器无法下载该链接：' + (e && e.message ? e.message : e));
   }
 }
@@ -223,7 +225,11 @@ chrome.downloads.onCreated.addListener((item) => {
 async function handleCreated(item) {
   if (!item || !item.url) return;
 
-  if (item.byExtensionId && item.byExtensionId === chrome.runtime.id) return;
+  if (item.byExtensionId && item.byExtensionId === chrome.runtime.id) {
+    // 自己发起的下载也要消费放行记录，避免同一链接的下一次点击被跳过。
+    await consumeBypass(urlKey(item.url));
+    return;
+  }
 
   const settings = await loadSettings();
   const sessionStart = await getSessionStart();
