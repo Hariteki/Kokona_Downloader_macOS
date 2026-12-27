@@ -477,6 +477,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const settings = await loadSettings();
           const enabled = msg.enabled === true;
           const r = await writeIntercept(settings, enabled);
+          await syncForceAttachment({ force: true });
           const status = await refreshBadge();
           sendResponse({ ok: true, enabled: r.enabled, source: r.source, status });
           break;

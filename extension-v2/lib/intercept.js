@@ -8,6 +8,7 @@ import { baseUrl } from './logic.js';
 import { saveSettings } from './settings.js';
 
 const CACHE_KEY = 'interceptCache';
+// 待同步的是用户选择，需要跨浏览器重启保留。只有短期缓存放在 storage.session。
 const PENDING_KEY = 'pendingIntercept';
 const TTL_OK = 60 * 1000;      // 可达时缓存 60 秒
 const TTL_OFFLINE = 15 * 1000; // 不可达时 15 秒内不重试
@@ -43,7 +44,7 @@ export async function peekInterceptCache() {
 
 export async function getPendingIntercept() {
   try {
-    const obj = await chrome.storage.session.get(PENDING_KEY);
+    const obj = await chrome.storage.local.get(PENDING_KEY);
     const p = obj && obj[PENDING_KEY];
     return typeof p === 'boolean' ? p : null;
   } catch {
@@ -52,11 +53,11 @@ export async function getPendingIntercept() {
 }
 
 export async function setPendingIntercept(value) {
-  try { await chrome.storage.session.set({ [PENDING_KEY]: value }); } catch { /* 忽略 */ }
+  await chrome.storage.local.set({ [PENDING_KEY]: value });
 }
 
 export async function clearPendingIntercept() {
-  try { await chrome.storage.session.remove(PENDING_KEY); } catch { /* 忽略 */ }
+  await chrome.storage.local.remove(PENDING_KEY);
 }
 
 /** 当前是否自动接管：pending（离线刚点过）> 客户端 > 本地兜底。 */
@@ -90,6 +91,7 @@ export async function resolveAutoCapture(settings) {
 export async function writeIntercept(settings, enabled) {
   try {
     await patchSettings(baseUrl(settings), settings.secret, { interceptBrowserDownloads: enabled });
+    await saveSettings({ autoCapture: enabled });
     await invalidateInterceptCache();
     await clearPendingIntercept();
     await writeCache({ enabled, source: 'client' }, TTL_OK);
