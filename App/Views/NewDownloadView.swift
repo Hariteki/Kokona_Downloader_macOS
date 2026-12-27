@@ -90,10 +90,14 @@ struct NewDownloadView: View {
             }
 
             if !errorText.isEmpty {
-                Text(errorText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppSemanticColors.danger(scheme))
-                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    Text(errorText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppSemanticColors.danger(scheme))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 48)
             }
 
             Spacer(minLength: 0)
@@ -101,6 +105,7 @@ struct NewDownloadView: View {
             HStack(spacing: 10) {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .disabled(submitting)
                     .secondaryActionStyle(color: accentFill)
                     .keyboardShortcut(.cancelAction)
                 Button {
@@ -113,6 +118,7 @@ struct NewDownloadView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
+        .interactiveDismissDisabled(submitting)
         .padding(16)
         .frame(width: 460, height: 376)
         .background(
