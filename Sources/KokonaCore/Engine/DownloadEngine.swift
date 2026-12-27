@@ -1074,8 +1074,9 @@ public final class DownloadEngine: @unchecked Sendable {
             let rawName = info?.name
             let fileName = rawName.flatMap { FileNameResolver.isTemporaryName($0, urls: urls) ? nil : $0 }
             let req = NewTaskRequest(urls: urls, directory: info?.dir, fileName: fileName)
-            _ = await seg.resume(gid, req: req)
+            let accepted = await seg.resume(gid, req: req)
             invalidateSnapshot()
+            if !accepted { throw KokonaError.io("任务当前无法继续，请刷新任务状态") }
             return
         }
         guard !gid.isEmpty else { throw KokonaError.io("任务 \(gid) 不存在") }

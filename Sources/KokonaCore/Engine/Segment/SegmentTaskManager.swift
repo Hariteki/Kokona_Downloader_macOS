@@ -55,7 +55,11 @@ public final class SegmentTaskManager: @unchecked Sendable {
 
     private final class StartTicket: @unchecked Sendable {
         let entry: Entry
-        init(_ entry: Entry) { self.entry = entry }
+        let reserved: Bool
+        init(_ entry: Entry, reserved: Bool) {
+            self.entry = entry
+            self.reserved = reserved
+        }
     }
 
     private func locked(_ body: () -> Void) {
@@ -159,7 +163,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
 
     private func activeCountLocked() -> Int {
         // 已认领但还没 start 的任务也占并发槽位：旧 runner 收尾可能把状态写回 paused，只看 state 会超额。
-        tasks.values.filter { $0.state == .active || starting[$0.gid] != nil }.count
+        tasks.values.filter { $0.state == .active || starting[$0.gid]?.reserved == true }.count
     }
 
     /// 调用方须持锁：容量足够就把任务占位为 active。占位与容量判定在同一临界区，真实启动放在解锁后。
@@ -170,37 +174,39 @@ public final class SegmentTaskManager: @unchecked Sendable {
         return true
     }
 
-    /// 锁内认领启动：原子检查身份、状态、容量并登记票据，保证并发 resume 只有一个成功。
-    /// queueIfFull 为真时容量不足转排队，否则放弃。
-    private func claimStart(_ gid: String, queueIfFull: Bool = false) -> StartTicket? {
+    private enum ResumeResult { case started, queued, rejected }
+
+    /// 单条和批量继续都先认领同一任务。没有名额时等待旧 runner 收尾后再入队，
+    /// 避免它在退出时把 waiting 改回 paused，或在旧句柄关闭前就被补位启动。
+    private func claimStart(_ gid: String) -> StartTicket? {
         lock.lock(); defer { lock.unlock() }
-        guard !disposing else { return nil }
-        guard let e = tasks[gid] else { return nil }
-        // 已在启动中：直接跳过，别动它的状态。
-        guard starting[gid] == nil else { return nil }
-        guard e.state == .paused || e.state == .failed else { return nil }
-        if reserveActiveLocked(e) {
-            let ticket = StartTicket(e)
-            starting[gid] = ticket
-            return ticket
+        guard !disposing, let e = tasks[gid], starting[gid] == nil,
+              e.state == .paused || e.state == .failed else { return nil }
+        let ticket = StartTicket(e, reserved: reserveActiveLocked(e))
+        if !ticket.reserved {
+            e.state = .waiting
+            e.info.state = .waiting
         }
-        guard queueIfFull else { return nil }
-        e.state = .waiting
-        e.info.state = .waiting
-        if !pending.contains(gid) { pending.append(gid) }
-        return nil
+        starting[gid] = ticket
+        return ticket
     }
 
-    /// 认领提交点：票据仍是当前认领、entry 仍在池中才有效，有效则清票据并把状态复位为 active。
-    /// 旧 runner 退出时可能把状态写回 paused，所以看票据是否被作废，而不是看 state。
-    private func finishClaim(_ gid: String, _ ticket: StartTicket) -> Bool {
+    private func finishClaim(_ ticket: StartTicket, req: NewTaskRequest) -> ResumeResult {
         lock.lock(); defer { lock.unlock() }
-        guard starting[gid] === ticket else { return false }
-        starting.removeValue(forKey: gid)
-        guard tasks[gid] === ticket.entry else { return false }
-        ticket.entry.state = .active
-        ticket.entry.info.state = .active
-        return true
+        let e = ticket.entry
+        guard starting[e.gid] === ticket else { return .rejected }
+        starting.removeValue(forKey: e.gid)
+        guard tasks[e.gid] === e, !disposing, e.state != .completed else { return .rejected }
+        if !ticket.reserved && !reserveActiveLocked(e) {
+            e.req = Self.mergedRequest(incoming: req, saved: e.req)
+            e.state = .waiting
+            e.info.state = .waiting
+            if !pending.contains(e.gid) { pending.append(e.gid) }
+            return .queued
+        }
+        e.state = .active
+        e.info.state = .active
+        return .started
     }
 
     /// 添加任务：超出并发上限时排队。
@@ -435,6 +441,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         if e.state == .waiting {
             // 排队中的任务暂停时要移出 pending，否则之后还会被自动启动
             pending.removeAll { $0 == gid }
+            starting.removeValue(forKey: gid)
             e.state = .paused
             e.info.state = .paused
             lock.unlock()
@@ -479,8 +486,8 @@ public final class SegmentTaskManager: @unchecked Sendable {
         var n = 0
         for e in paused {
             // 容量不足时转排队；已在启动中的跳过
-            guard let ticket = claimStart(e.gid, queueIfFull: true) else { continue }
-            if await startClaimed(ticket, ticket.entry.req) { n += 1 }
+            guard let ticket = claimStart(e.gid) else { continue }
+            if await startClaimed(ticket, ticket.entry.req) == .started { n += 1 }
         }
         if n > 0 { log?("[seg] 继续全部：启动 \(n) 个任务") }
         return n
@@ -492,16 +499,16 @@ public final class SegmentTaskManager: @unchecked Sendable {
     }
 
     /// 认领成功后的启动流程：先等上一个 runner 退出（它还握着 .kdpart），再提交认领并启动。
-    private func startClaimed(_ ticket: StartTicket, _ req: NewTaskRequest) async -> Bool {
+    private func startClaimed(_ ticket: StartTicket, _ req: NewTaskRequest) async -> ResumeResult {
         await settleRunner(ticket.entry)
-        guard finishClaim(ticket.entry.gid, ticket) else { return false }
-        start(ticket.entry, req)
-        return true
+        let result = finishClaim(ticket, req: req)
+        if result == .started { start(ticket.entry, req) }
+        return result
     }
 
     public func resume(_ gid: String, req: NewTaskRequest) async -> Bool {
         guard let ticket = claimStart(gid) else { return false }
-        return await startClaimed(ticket, req)
+        return await startClaimed(ticket, req) != .rejected
     }
 
     /// 合并恢复请求与保存的请求：urls/directory/fileName 以调用方为准，其余参数未给出时保留原值。

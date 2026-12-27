@@ -105,6 +105,36 @@ final class ControlTests: XCTestCase {
                                 timeoutMs: 25000, because: "继续全部之后没有恢复到「一个在跑」的状态")
     }
 
+    func testSingleResumeQueuesUntilActiveSlotIsFree() async throws {
+        let workDir = tempDir()
+        defer { try? FileManager.default.removeItem(atPath: workDir) }
+        let server = try TestFileServer()
+        defer { server.dispose() }
+        let data = Data(repeating: 7, count: 1024 * 1024)
+        server.addFile("first.bin", data, chunkBytes: 8192, chunkDelayMs: 100)
+        server.addFile("second.bin", data, chunkBytes: 8192, chunkDelayMs: 100)
+        var cfg = EngineConfig(aria2Path: workDir + "/unused", workDir: workDir,
+                               defaultDownloadDir: workDir, rpcSecret: "test")
+        cfg.useSegmentProtocol = true
+        cfg.maxConcurrentDownloads = 1
+        cfg.defaultConnections = 1
+        cfg.btEnabled = false
+        cfg.segmentPartsDir = workDir + "/parts"
+        let engine = DownloadEngine(config: cfg)
+        try await engine.start()
+        let first = try await engine.addTask(NewTaskRequest(urls: [server.url("first.bin")]))
+        let second = try await engine.addTask(NewTaskRequest(urls: [server.url("second.bin")]))
+        try await engine.pause(second.gid)
+        try await engine.resume(second.gid)
+        let queued = await engine.getTask(second.gid)
+        XCTAssertEqual(queued?.state, .waiting)
+        try await engine.pause(first.gid)
+        _ = try await waitTasks(engine, condition: {
+            $0.contains { $0.gid == second.gid && $0.state == .active && $0.completedLength > 0 }
+        }, timeoutMs: 8000, because: "首个任务暂停后，排队继续的任务应自动补位")
+        await engine.dispose()
+    }
+
     func testPauseSingleTaskDoesNotBecomeCompleted() async throws {
         let workDir = tempDir()
         let dl = workDir + "/dl"
