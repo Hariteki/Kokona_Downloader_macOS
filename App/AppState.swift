@@ -130,7 +130,6 @@ final class AppState: ObservableObject {
     private let refreshCoordinator = SnapshotRefreshCoordinator()
     private var customOrder: [String] = []
     private var previousTasksByGid: [String: TaskItem] = [:]
-    private var previousActiveLike: Int = 0
     private var snapshotInitialized = false
     private let magnetGate = MagnetConfirmationGate()
     private var tray: TrayController?
@@ -534,10 +533,8 @@ final class AppState: ObservableObject {
     // MARK: - 通知
 
     private func handleNotifications(old: [TaskItem], new: [TaskItem], settings: AppSettings) {
-        let oldActive = previousActiveLike
         defer {
             previousTasksByGid = Dictionary(uniqueKeysWithValues: new.map { ($0.gid, $0) })
-            previousActiveLike = new.filter { $0.state == .active || $0.state == .waiting || $0.state == .seeding }.count
         }
         guard snapshotInitialized else {
             snapshotInitialized = true
@@ -556,11 +553,11 @@ final class AppState: ObservableObject {
                 notifications.send(title: "下载失败", body: "\(t.name)\n\(reason)")
             }
         }
-        let newActive = new.filter { $0.state == .active || $0.state == .waiting || $0.state == .seeding }.count
-        if oldActive > 0 && newActive == 0 && new.count > 1
-            && new.allSatisfy({ $0.state == .completed || $0.state == .failed })
-            && new.contains(where: { $0.state == .completed }) {
-            notifications.send(title: "全部下载完成", body: "共 \(new.count) 个任务已结束")
+        let previousStates = previousTasksByGid.mapValues(\.state)
+        if let summary = NotificationRules.finishSummary(
+            previous: previousStates,
+            current: new.map { (gid: $0.gid, state: $0.state) }) {
+            notifications.send(title: summary.title, body: summary.body)
         }
     }
 }

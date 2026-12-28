@@ -148,7 +148,7 @@ final class PartsRestoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: dl + "/r.bin")), payloadData)
     }
 
-    func testRestartWithoutPartFileDoesNotResurrectGhostTask() async throws {
+    func testRestartWithoutPartFileRestoresPausedTaskWithHint() async throws {
         let workDir = tempDir()
         let dl = workDir + "/dl"
         let storePath = workDir + "/tasks.json"
@@ -171,10 +171,12 @@ final class PartsRestoreTests: XCTestCase {
         defer { Task { await engine.dispose() } }
         try await engine.start()
 
-        let ghost = await engine.getTask("seg-20261030120000009")
-        XCTAssertNil(ghost)
+        let recovered = await engine.getTask("seg-20261030120000009")
+        XCTAssertNotNil(recovered, "断点丢失的未完成任务不应从列表消失")
+        XCTAssertEqual(recovered?.state, .paused)
+        XCTAssertEqual(recovered?.errorMessage, "断点文件缺失，点“继续”将从头下载")
         let all = await engine.getAllTasks()
-        XCTAssertTrue(all.isEmpty)
+        XCTAssertEqual(all.count, 1)
     }
 
     func testChunkTableSnapshotSurvivesJsonRoundTrip() throws {

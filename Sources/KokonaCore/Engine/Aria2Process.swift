@@ -284,7 +284,7 @@ public final class Aria2Process: @unchecked Sendable {
             "--save-session=\(sessionFile)",
             "--save-session-interval=10",
             "--max-concurrent-downloads=\(config.maxConcurrentDownloads)",
-            "--split=\(config.defaultConnections)",
+            "--split=\(TaskParameterLimits.clampConnections(config.defaultConnections, fallback: 8))",
             "--min-split-size=1M",
             "--max-connection-per-server=16",
             "--continue=true",

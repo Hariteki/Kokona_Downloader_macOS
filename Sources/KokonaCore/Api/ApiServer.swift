@@ -633,10 +633,22 @@ public final class ApiServer: @unchecked Sendable {
             return jsonResponse(400, ErrorPayload(error: "bad_request", message: "未提供下载地址"), headers: cors)
         }
         for u in urls {
-            if u.lowercased().hasPrefix("magnet:") { continue }
+            if u.lowercased().hasPrefix("magnet:") {
+                guard BtHashUtil.fromMagnet(u) != nil else {
+                    return jsonResponse(400, ErrorPayload(error: "bad_request", message: "无效的磁力链接：\(u)"), headers: cors)
+                }
+                continue
+            }
             if !ApiServer.isSupportedURL(u) {
                 return jsonResponse(400, ErrorPayload(error: "bad_request", message: "不支持的下载地址: \(u)"), headers: cors)
             }
+        }
+        if dlReq.connections < 0 || dlReq.connections > TaskParameterLimits.maxConnections {
+            return jsonResponse(400, ErrorPayload(error: "bad_request",
+                                                  message: "连接数需为 1–\(TaskParameterLimits.maxConnections)（0 表示使用默认值）"), headers: cors)
+        }
+        if dlReq.speedLimit < 0 {
+            return jsonResponse(400, ErrorPayload(error: "bad_request", message: "限速不能为负数（0 表示不限速）"), headers: cors)
         }
 
         // 只对未结束的任务（下载中/排队/暂停/做种）查重，历史任务不算重复

@@ -46,12 +46,13 @@ final class QueuedRestartTests: XCTestCase {
         await restarted.dispose()
         reopened.saveNow()
 
-        // 启动过的任务若丢失断点，不能再当作未开始的排队项。
+        // 启动过的任务若丢失断点，不能再当作未开始的排队项：恢复为已暂停并给出提示，而不是消失。
         try FileManager.default.removeItem(atPath: part)
         let last = DownloadEngine(config: cfg, store: TaskStore(filePath: path))
         try await last.start()
-        let ghost = await last.getTask(task.gid)
-        XCTAssertNil(ghost)
+        let recovered = await last.getTask(task.gid)
+        XCTAssertEqual(recovered?.state, .paused)
+        XCTAssertEqual(recovered?.errorMessage, "断点文件已丢失（可能被误删或磁盘清理），点“继续”将从头下载")
         await last.dispose()
     }
 }

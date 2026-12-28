@@ -44,6 +44,17 @@ public enum TaskState: String, Sendable, CaseIterable {
     case seeding
 }
 
+/// 下载参数的上下界：界面与本地 API 共用，引擎/分段/aria2 内部也按此兜底钳制。
+public enum TaskParameterLimits {
+    /// 单任务最多连接数（线程数）。
+    public static let maxConnections = 64
+    /// 0 表示使用默认值的语义下，把任意输入钳到合法范围（≤0 → fallback，上限 maxConnections）。
+    public static func clampConnections(_ value: Int, fallback: Int) -> Int {
+        if value <= 0 { return max(1, min(maxConnections, fallback)) }
+        return max(1, min(maxConnections, value))
+    }
+}
+
 /// 把限速的 MB/s 文本转成字节/秒，非法或溢出的值返回 nil。
 public enum SpeedLimitParser {
     public static func bytesPerSecond(fromMBText text: String) -> Int64? {

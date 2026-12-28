@@ -303,7 +303,7 @@ public final class Aria2RpcClient: @unchecked Sendable {
         if let dir = req.directory, !dir.trimmingCharacters(in: .whitespaces).isEmpty { options["dir"] = dir }
         if let fn = req.fileName, !fn.trimmingCharacters(in: .whitespaces).isEmpty { options["out"] = fn }
         if req.connections > 0 {
-            options["split"] = String(req.connections)
+            options["split"] = String(TaskParameterLimits.clampConnections(req.connections, fallback: req.connections))
             options["min-split-size"] = "1M"
         }
         if req.speedLimit > 0 { options["max-download-limit"] = String(req.speedLimit) }

@@ -282,8 +282,10 @@ final class HistoryRestoreTests: XCTestCase {
         try await engine.start()
 
         let all = await engine.getAllTasks()
-        XCTAssertEqual(all.count, 200, "内存历史应只保留最新 200 条，实际 \(all.count)")
-        let keptGids = Set(all.map { $0.gid })
+        // 200 条历史 + 1 条断点丢失的未完成任务（恢复为已暂停并带提示）
+        let historyRows = all.filter { $0.gid != unfinishedGid }
+        XCTAssertEqual(historyRows.count, 200, "内存历史应只保留最新 200 条，实际 \(historyRows.count)")
+        let keptGids = Set(historyRows.map { $0.gid })
         for i in (total - 200)..<total {
             XCTAssertTrue(keptGids.contains(gids[i]), "应保留较新的历史行 \(gids[i])")
         }
@@ -291,6 +293,9 @@ final class HistoryRestoreTests: XCTestCase {
             XCTAssertFalse(keptGids.contains(gids[i]), "超限旧历史行 \(gids[i]) 不应恢复")
             XCTAssertNil(store.getMeta(gids[i]), "超限旧历史行 \(gids[i]) 应从 store 清理")
         }
+        let unfinished = all.first { $0.gid == unfinishedGid }
+        XCTAssertEqual(unfinished?.state, .paused, "断点丢失的未完成任务应恢复为已暂停而不是消失")
+        XCTAssertEqual(unfinished?.errorMessage, "断点文件缺失，点“继续”将从头下载")
         XCTAssertNotNil(store.getMeta(unfinishedGid), "未完成任务元数据不应被历史裁剪删除")
         XCTAssertEqual(store.all().count, 201, "store 应为 200 条历史 + 1 条未完成任务")
 

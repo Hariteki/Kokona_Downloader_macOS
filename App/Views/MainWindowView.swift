@@ -266,7 +266,9 @@ struct MainWindowView: View {
         if let url = task.urls.first, !url.isEmpty {
             Button("复制下载链接") { state.copyToPasteboard(url) }
         }
-        Button("重新下载") { Task { await state.redownload(task) } }
+        if task.state == .paused || task.state == .completed || task.state == .failed {
+            Button("重新下载") { Task { await state.redownload(task) } }
+        }
         Divider()
         Button("上移") { state.moveTaskBy(gid: task.gid, delta: -1) }
         Button("下移") { state.moveTaskBy(gid: task.gid, delta: 1) }

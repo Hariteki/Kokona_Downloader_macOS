@@ -88,7 +88,7 @@ public final class DownloadEngine: @unchecked Sendable {
         self.store = store
         self.tombstones = tombstones
         self.runtimeDefaultDir = config.defaultDownloadDir
-        self.runtimeDefaultConnections = config.defaultConnections
+        self.runtimeDefaultConnections = TaskParameterLimits.clampConnections(config.defaultConnections, fallback: 8)
         self.nameResolver = RemoteNameResolver(log: safeLog)
         self.aria2Process = Aria2Process(config: config, tombstones: tombstones, log: safeLog)
         self.aria2Client = Aria2RpcClient(port: config.rpcPort, secret: config.rpcSecret, log: safeLog)
@@ -160,7 +160,8 @@ public final class DownloadEngine: @unchecked Sendable {
             log?("[engine] aria2 启动失败（内置分段引擎路径仍可工作）: \(error.localizedDescription)")
         }
         if let store {
-            let restored = seg.restore(store.all())
+            let canCleanup = store.canSweepOrphanParts && !store.loadIncomplete && !store.recoveryWriteBlocked
+            let restored = seg.restore(store.all(), cleanupStaleState: canCleanup)
             if restored > 0 { log?("[seg] 已恢复 \(restored) 个未完成任务（状态：已暂停）") }
         }
         await restoreSeedingTasks()
@@ -847,7 +848,8 @@ public final class DownloadEngine: @unchecked Sendable {
         if copy.directory == nil || (copy.directory ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
             copy.directory = currentDefaultDir()
         }
-        if copy.connections == 0 { copy.connections = currentDefaultConnections() }
+        copy.connections = TaskParameterLimits.clampConnections(copy.connections, fallback: currentDefaultConnections())
+        if copy.speedLimit < 0 { copy.speedLimit = 0 }
         return copy
     }
 
@@ -893,6 +895,11 @@ public final class DownloadEngine: @unchecked Sendable {
             return task
         }
         if isMagnet {
+            for u in req.urls where u.lowercased().hasPrefix("magnet:") {
+                guard BtHashUtil.fromMagnet(u) != nil else {
+                    throw KokonaError.io("无效的磁力链接")
+                }
+            }
             guard config.btEnabled else {
                 throw KokonaError.io("BitTorrent 功能已在设置中关闭，无法添加磁力任务")
             }
@@ -1231,6 +1238,9 @@ public final class DownloadEngine: @unchecked Sendable {
     public func redownload(_ gid: String) async throws -> DownloadTaskInfo {
         let info = await getTask(gid)
         guard let info else { throw KokonaError.io("任务 \(gid) 不存在") }
+        if info.state == .active || info.state == .waiting || info.state == .seeding {
+            throw KokonaError.io("任务尚未结束（下载中/排队/做种），无法重新下载；请等待完成或先移除该任务")
+        }
         guard !info.urls.isEmpty else { throw KokonaError.io("任务没有可用的下载链接") }
         let cleanedName = stripPartialSuffix(info.name)
         let fileName = cleanedName.flatMap { FileNameResolver.isTemporaryName($0, urls: info.urls) ? nil : $0 }
@@ -1295,9 +1305,12 @@ public final class DownloadEngine: @unchecked Sendable {
             runtimeDefaultDir = raw
             newDir = raw
         }
-        if let c = connections, c > 0, c != runtimeDefaultConnections {
-            runtimeDefaultConnections = c
-            newConnections = c
+        if let c = connections, c > 0 {
+            let clamped = TaskParameterLimits.clampConnections(c, fallback: runtimeDefaultConnections)
+            if clamped != runtimeDefaultConnections {
+                runtimeDefaultConnections = clamped
+                newConnections = clamped
+            }
         }
         runtimeLock.unlock()
         if let newDir {

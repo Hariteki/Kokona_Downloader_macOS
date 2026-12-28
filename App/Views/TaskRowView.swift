@@ -233,9 +233,19 @@ struct TaskRowView: View {
                             .lineLimit(1)
                     }
                     if task.state == .paused {
-                        Text("断点已保留")
-                            .font(.system(size: 11))
-                            .foregroundStyle(metaColor)
+                        if let hint = task.errorMessage, !hint.isEmpty {
+                            Text(hint)
+                                .font(.system(size: 11))
+                                .foregroundStyle(AppSemanticColors.warning(scheme))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .help(hint)
+                                .accessibilityLabel("提示：\(hint)")
+                        } else {
+                            Text("断点已保留")
+                                .font(.system(size: 11))
+                                .foregroundStyle(metaColor)
+                        }
                     }
                     if task.state == .failed, let msg = task.errorMessage, !msg.isEmpty {
                         Text(msg)

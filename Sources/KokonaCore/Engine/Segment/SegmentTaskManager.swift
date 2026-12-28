@@ -86,7 +86,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
                 onStarted: (@Sendable (String) -> Void)? = nil) {
         self.onStarted = onStarted
         self.defaultDir = defaultDir
-        self.defaultConnections = defaultConnections
+        self.defaultConnections = TaskParameterLimits.clampConnections(defaultConnections, fallback: 8)
         self.log = log.map { LogSanitizer.wrapSink($0) }
         self.budget = DownloadBudget(concurrent: max(1, maxConcurrent))
         self.partsDir = partsDir ?? defaultDir
@@ -169,7 +169,9 @@ public final class SegmentTaskManager: @unchecked Sendable {
     public func updateDefaults(dir: String? = nil, connections: Int? = nil) {
         lock.lock()
         if let dir, !dir.isEmpty { defaultDirOverride = dir }
-        if let connections, connections > 0 { defaultConnections = connections }
+        if let connections, connections > 0 {
+            defaultConnections = TaskParameterLimits.clampConnections(connections, fallback: defaultConnections)
+        }
         lock.unlock()
     }
 
@@ -233,6 +235,9 @@ public final class SegmentTaskManager: @unchecked Sendable {
             e.req = Self.mergedRequest(incoming: req, saved: e.req)
             e.state = .waiting
             e.info.state = .waiting
+            e.error = nil
+            e.info.errorMessage = nil
+            e.info.errorCode = 0
             if !pending.contains(e.gid) { pending.append(e.gid) }
             return .queued
         }
@@ -254,7 +259,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
         info.state = .waiting
         info.addedAt = Date()
         info.isBt = false
-        info.split = req.connections > 0 ? req.connections : defaultConnections
+        info.split = TaskParameterLimits.clampConnections(req.connections > 0 ? req.connections : defaultConnections, fallback: defaultConnections)
         info.speedLimit = max(0, req.speedLimit)
         let entry = Entry(gid: gid, info: info, req: req, headers: req.headers)
         entry.taskLimit = max(0, req.speedLimit)
@@ -325,12 +330,15 @@ public final class SegmentTaskManager: @unchecked Sendable {
         if entry.headers == nil { entry.headers = mergedReq.headers }
         entry.state = .active
         entry.info.state = .active
+        entry.error = nil
+        entry.info.errorMessage = nil
+        entry.info.errorCode = 0
 
         var opts = SegmentDownloadOptions(url: mergedReq.urls.first ?? "", directory: mergedReq.directory ?? defaultDirOverride ?? defaultDir)
         opts.mirrors = mergedReq.urls.count > 1 ? Array(mergedReq.urls.dropFirst()) : nil
         opts.fileName = mergedReq.fileName
         opts.fileNameIsExplicit = mergedReq.fileNameIsExplicit
-        opts.maxConnections = mergedReq.connections > 0 ? mergedReq.connections : defaultConnections
+        opts.maxConnections = TaskParameterLimits.clampConnections(mergedReq.connections > 0 ? mergedReq.connections : defaultConnections, fallback: defaultConnections)
         opts.referer = mergedReq.referer
         opts.speedLimit = limit
         opts.partsDirectory = partsDir
@@ -666,7 +674,8 @@ public final class SegmentTaskManager: @unchecked Sendable {
     }
 
     /// 重启恢复：把上次没下完的任务按已暂停重建进任务池。
-    public func restore(_ metas: [TaskMeta]) -> Int {
+    /// - Parameter cleanupStaleState: 断点文件已丢失但遗留 .state.json 时是否清理（任务表读取不完整时传 false，避免误删可恢复数据）。
+    public func restore(_ metas: [TaskMeta], cleanupStaleState: Bool = true) -> Int {
         var restored = 0
         for m in metas {
             guard m.finishedAt == nil else { continue }
@@ -694,9 +703,29 @@ public final class SegmentTaskManager: @unchecked Sendable {
                 }
             }
             let hasPart = FileManager.default.fileExists(atPath: part)
+            var lostPartHint: String?
             if !hasPart {
-                guard m.awaitingFirstStart == true, m.finalState == nil, let url = m.urls.first,
-                      Self.handles(url) else { continue }
+                let neverStarted = m.awaitingFirstStart == true && m.finalState == nil
+                    && (m.urls.first.map { Self.handles($0) } ?? false)
+                if !neverStarted {
+                    // 已经启动过（或不是能分段的地址）但断点文件没了：
+                    // 不能假装没这个任务（否则用户既看不到也删不掉），恢复为已暂停并给出可操作提示；
+                    // 目录不存在可能是外接盘未挂载，不删任何文件、不写失败终态。
+                    var isDir: ObjCBool = false
+                    let dirExists = FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
+                    let statePath = part + ".state.json"
+                    let hasState = FileManager.default.fileExists(atPath: statePath)
+                    if !dirExists {
+                        lostPartHint = "下载目录不可用（外接盘可能未挂载），任务已暂停；请重新挂载后点“继续”"
+                    } else if hasState {
+                        lostPartHint = "断点文件已丢失（可能被误删或磁盘清理），点“继续”将从头下载"
+                        if cleanupStaleState {
+                            try? FileManager.default.removeItem(atPath: statePath)
+                        }
+                    } else {
+                        lostPartHint = "断点文件缺失，点“继续”将从头下载"
+                    }
+                }
             }
 
             let st = hasPart ? SegmentHttpDownloader.tryLoadState(part + ".state.json") : nil
@@ -715,7 +744,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
             info.state = .paused
             info.addedAt = m.addedAt
             info.isBt = false
-            let restoredConnections = (m.segmentConnections ?? 0) > 0 ? m.segmentConnections! : defaultConnections
+            let restoredConnections = TaskParameterLimits.clampConnections(m.segmentConnections ?? 0, fallback: defaultConnections)
             info.split = restoredConnections
             info.totalLength = total
             info.completedLength = completed
@@ -728,12 +757,19 @@ public final class SegmentTaskManager: @unchecked Sendable {
             req.speedLimit = max(0, m.speedLimit ?? 0)
             req.allowOverwriteExisting = m.segmentAllowOverwriteExisting ?? false
 
+            if let hint = lostPartHint {
+                info.errorMessage = hint
+            }
             let e = Entry(gid: m.gid, info: info, req: req, headers: m.headers)
             e.state = .paused
             e.partOpened = hasPart
             e.total = total
             e.completed = completed
             e.taskLimit = max(0, m.speedLimit ?? 0)
+            if let hint = lostPartHint {
+                e.error = hint
+                log?("[seg] \(m.gid) 恢复为已暂停（断点文件缺失或目录不可用）：\(hint)")
+            }
             lock.lock()
             tasks[m.gid] = e
             lock.unlock()

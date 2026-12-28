@@ -554,6 +554,82 @@ final class ApiServiceTests: XCTestCase {
         }
     }
 
+    // MARK: - 2026-12-28 异常实测回归：参数边界 / 非法磁力 / 进行中重下
+
+    func testDownloadRejectsOutOfRangeConnectionsAndNegativeSpeedLimit() async throws {
+        try await withApiEnv { env in
+            env.fileServer.addFile("bounds.bin", Data(repeating: 0x33, count: 64 * 1024))
+            let url = env.fileServer.url("bounds.bin")
+            for bad in [-5, 65, 99999] {
+                let r = try await env.sendJSON("POST", "/api/download", ["url": url, "connections": bad, "dir": env.downloadDir])
+                XCTAssertEqual(r.status, 400, "connections=\(bad) 应被拒绝")
+                XCTAssertEqual(env.jsonDict(r.data)["error"] as? String, "bad_request")
+                XCTAssertTrue((env.jsonDict(r.data)["message"] as? String ?? "").contains("连接"), "\(r)")
+            }
+            let negLimit = try await env.sendJSON("POST", "/api/download", ["url": url, "speedLimit": -1, "dir": env.downloadDir])
+            XCTAssertEqual(negLimit.status, 400)
+            let list = env.jsonList(try await env.send("GET", "/api/tasks", headers: env.authed).data)
+            XCTAssertTrue(list.isEmpty, "被拒绝的请求不应创建任何任务：\(list)")
+
+            // 合法值：0（默认）与 64 上限都接受
+            for good in [0, 64] {
+                let ok = try await env.sendJSON("POST", "/api/download",
+                                                ["url": url + "?g=\(good)", "connections": good, "dir": env.downloadDir,
+                                                 "filename": "bounds_\(good).bin"])
+                XCTAssertEqual(ok.status, 200, "connections=\(good) 应被接受：\(String(data: ok.data, encoding: .utf8) ?? "")")
+            }
+            let created = await env.waitTasks(15) { tasks in tasks.filter { $0.name.hasPrefix("bounds_") }.allSatisfy { $0.state == .completed } }
+            XCTAssertNotNil(created)
+        }
+    }
+
+    func testDownloadRejectsInvalidMagnetWithoutConfirm() async throws {
+        try await withApiEnv { env in
+            let confirmed = AtomicBox<Int>(0)
+            env.api.onMagnetDownloadRequested = { _ in confirmed.set(confirmed.get() + 1) }
+            env.api.onMagnetConfirmRequested = { _ in confirmed.set(confirmed.get() + 1) }
+            let bad = try await env.sendJSON("POST", "/api/download", ["url": "magnet:?xt=urn:btih:zz", "dir": env.downloadDir])
+            XCTAssertEqual(bad.status, 400)
+            let msg = env.jsonDict(bad.data)["message"] as? String ?? ""
+            XCTAssertTrue(msg.contains("无效的磁力链接"), msg)
+            XCTAssertEqual(confirmed.get(), 0, "非法磁力不应触发确认窗")
+            // 混入普通地址一起提交时，整个请求拒绝且不创建普通任务
+            env.fileServer.addFile("mixm.bin", Data(repeating: 1, count: 64 * 1024))
+            let mixed = try await env.sendJSON("POST", "/api/download",
+                                               ["urls": [env.fileServer.url("mixm.bin"), "magnet:?xt=urn:btih:zz"], "dir": env.downloadDir])
+            XCTAssertEqual(mixed.status, 400)
+            let list = env.jsonList(try await env.send("GET", "/api/tasks", headers: env.authed).data)
+            XCTAssertTrue(list.isEmpty, "混合请求中有非法磁力时不应部分创建任务：\(list)")
+
+            // 合法磁力仍走确认
+            let goodMagnet = "magnet:?xt=urn:btih:" + String(repeating: "ab", count: 20)
+            let good = try await env.sendJSON("POST", "/api/download", ["url": goodMagnet, "dir": env.downloadDir])
+            XCTAssertEqual(good.status, 200)
+            XCTAssertEqual(env.jsonDict(good.data)["confirm"] as? Bool, true)
+        }
+    }
+
+    func testRedownloadRejectsActiveTaskViaAPI() async throws {
+        try await withApiEnv { env in
+            env.fileServer.addFile("redl-active.bin", Data(repeating: 0x44, count: 1024 * 1024),
+                                   chunkBytes: 16 * 1024, chunkDelayMs: 30)
+            let add = try await env.sendJSON("POST", "/api/download",
+                                             ["url": env.fileServer.url("redl-active.bin"),
+                                              "dir": env.downloadDir, "connections": 1])
+            XCTAssertEqual(add.status, 200)
+            let gid = env.jsonDict(add.data)["gid"] as? String ?? ""
+            let active = await env.waitTasks(10) { tasks in
+                tasks.contains { $0.gid == gid && $0.state == .active }
+            }
+            XCTAssertNotNil(active, "任务应进入下载中")
+            let redl = try await env.send("POST", "/api/tasks/\(gid)/redownload", headers: env.authed, body: Data("{}".utf8))
+            XCTAssertEqual(redl.status, 400)
+            XCTAssertTrue((env.jsonDict(redl.data)["message"] as? String ?? "").contains("无法重新下载"))
+            let tasks = await env.waitTasks(10) { tasks in tasks.filter { $0.state == .active || $0.state == .waiting }.count == 1 }
+            XCTAssertNotNil(tasks, "不应多出并行任务")
+        }
+    }
+
     func testDuplicateDownloadReturnsDuplicateAndSkipsCreating() async throws {
         try await withApiEnv { env in
             let content = Data(repeating: 0x11, count: 2 * 1024 * 1024)
