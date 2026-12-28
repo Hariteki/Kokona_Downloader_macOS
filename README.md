@@ -2,7 +2,7 @@
 
 macOS 上的下载工具：网页里点下载会自动交给它，文件分段同时下更快；复制磁力链接也能下 BT。
 
-**当前版本**：客户端 1.0.4 · 浏览器扩展 2.6.3
+**当前版本**：客户端 1.0.5 · 浏览器扩展 2.6.3
 
 ![主界面](assets/screenshots/main.png)
 
@@ -25,7 +25,7 @@ macOS 上的下载工具：网页里点下载会自动交给它，文件分段�
 
 去 [Releases](https://github.com/Hariteki/Kokona_Downloader_macOS/releases/latest) 下载两个文件：
 
-- **客户端**：`KokonaDownloader-1.0.4-macos.zip`，解压后把 App 拖进「应用程序」。
+- **客户端**：`KokonaDownloader-1.0.5-macos.zip`，解压后把 App 拖进「应用程序」。
 - **浏览器扩展**：`kokona-extension-v2-2.6.3.zip`，解压后得到含 `manifest.json` 的文件夹。在 Edge / Chrome 打开 `edge://extensions` / `chrome://extensions`，打开「开发人员模式」，点「加载解压缩的扩展」，选中该文件夹。
 
 第一次使用：
@@ -40,4 +40,4 @@ macOS 上的下载工具：网页里点下载会自动交给它，文件分段�
 - **系统要求**：macOS 13 及以上；macOS 26 才有完整液态玻璃效果。内置 BT 组件（aria2）只有 Apple Silicon（arm64）版，Intel Mac 可用普通链接和 FTP。
 - **续传说明**：服务器提供版本标记（ETag / Last-Modified）时，续传前会自动核对文件是否变过；完全不提供标记的服务器，若中途被换成同样大小但内容不同的文件，仅有已下载满 64 KB 的新断点能识别，旧断点或未下满 64 KB 时会按原断点继续。
 - **开源协议**：MIT；aria2 按 GPL v2、OpenSSL 按 Apache-2.0 发布，详见 [`vendor/aria2/README.md`](vendor/aria2/README.md)。
-- **更多**：[开发进展](docs/DEVELOPMENT-PROGRESS.md) · [代码审计摘要](docs/AUDIT-REPORT-2026-12-19.md) · [实测报告](docs/TEST_REPORT_macOS_v1.0.3.md)
+- **更多**：[开发进展](docs/DEVELOPMENT-PROGRESS.md) · [代码审计摘要](docs/AUDIT-REPORT-2026-12-19.md) · [实测报告](docs/TEST_REPORT_macOS_v1.0.3.md) · [异常实测报告](docs/ABNORMAL-TEST-REPORT-2026-12-28.md)

@@ -2,7 +2,7 @@
 # macOS 打包：xcodegen → archive → 嵌套二进制签名 → 校验 → dist zip。
 # 用法：
 #   tools/macos_package.sh [--ad-hoc] [--check]   # --ad-hoc 强制 ad-hoc 签名；--check 仅做发布前置校验
-#   VERSION=1.0.4 NOTARY_PROFILE=xxx tools/macos_package.sh   # 可选公证（需 notarytool 凭据）
+#   VERSION=1.0.5 NOTARY_PROFILE=xxx tools/macos_package.sh   # 可选公证（需 notarytool 凭据）
 #   DEVELOPMENT_TEAM=... CODE_SIGN_IDENTITY=<sha1或名称> tools/macos_package.sh
 set -euo pipefail
 
@@ -19,7 +19,7 @@ for a in "$@"; do
   esac
 done
 
-VERSION="${VERSION:-1.0.4}"
+VERSION="${VERSION:-1.0.5}"
 DIST="$ROOT/dist/macos"
 ARCHIVE="$DIST/KokonaDownloader.xcarchive"
 LOG="$DIST/archive.log"

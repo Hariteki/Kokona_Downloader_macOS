@@ -44,12 +44,12 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(ApiServer.resolvedVersion(in: empty), ApiServer.appVersion)
         let blank = try makeVersionBundle(plist: ["CFBundleShortVersionString": "   "])
         XCTAssertEqual(ApiServer.resolvedVersion(in: blank), ApiServer.appVersion)
-        XCTAssertEqual(ApiServer.appVersion, "1.0.4")
+        XCTAssertEqual(ApiServer.appVersion, "1.0.5")
     }
 
     func testResolvedAppVersionFallsBackOutsideAppBundle() {
         // 测试宿主不是 .app 包，必须回退到构建常量
-        XCTAssertEqual(ApiServer.resolvedAppVersion, "1.0.4")
+        XCTAssertEqual(ApiServer.resolvedAppVersion, "1.0.5")
     }
 
     func testApiTaskDtoFrom() {

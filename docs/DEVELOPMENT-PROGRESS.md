@@ -1,7 +1,7 @@
 # 开发进展
 
 > 更新日期：2026-12-29
-> 当前版本：客户端 1.0.4 / 浏览器扩展 2.6.3，已发布在 `main` 分支和 GitHub Release。
+> 当前版本：客户端 1.0.5 / 浏览器扩展 2.6.3，已发布在 `main` 分支和 GitHub Release。
 
 ## 现在怎么样
 
@@ -10,7 +10,7 @@
 | 代码审计 | 63 条问题除公证外都已修复，并补了测试；公证缺苹果证书，没做完整验证 |
 | Swift 测试 | 405 通过 / 0 失败 |
 | 扩展测试 | 80 通过 / 0 失败 |
-| 构建打包 | 通过，产物为 `KokonaDownloader-1.0.4-macos.zip` 和 `kokona-extension-v2-2.6.3.zip` |
+| 构建打包 | 通过，产物为 `KokonaDownloader-1.0.5-macos.zip` 和 `kokona-extension-v2-2.6.3.zip` |
 | 完整流程 | 真机 Edge 接管下载通过；只有一个外部站点证书错误，与客户端无关 |
 | 2026-12-22 复审 | 13 条（0 致命 / 7 严重 / 6 轻微）：12 条已修复，1 条部分解决 |
 | 社区修复 | 已合入社区 fork 的 16 项下载与扩展修复（共享并发与限速、排队恢复、任务表损坏保护等） |
@@ -43,4 +43,4 @@ tools/macos_package.sh --ad-hoc
 tools/macos_e2e.sh --skip-live --skip-perf
 ```
 
-**相关文档**：[项目说明](../README.md) · [代码审计摘要](AUDIT-REPORT-2026-12-19.md) · [macOS 1.0.3 实测报告](TEST_REPORT_macOS_v1.0.3.md)
+**相关文档**：[项目说明](../README.md) · [代码审计摘要](AUDIT-REPORT-2026-12-19.md) · [macOS 1.0.3 实测报告](TEST_REPORT_macOS_v1.0.3.md) · [异常情况实测报告](ABNORMAL-TEST-REPORT-2026-12-28.md)

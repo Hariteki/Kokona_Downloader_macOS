@@ -162,7 +162,7 @@ public struct ApiSettingsPatch: Codable, Sendable {
 /// 无 Origin 放行，扩展 scheme 放行，http/https 只放行 loopback；并发闸门 64 槽，饱和返回 503，每个连接只处理一个请求。
 public final class ApiServer: @unchecked Sendable {
     public static let defaultMaxConcurrentRequests = 64
-    public static let appVersion = "1.0.4"
+    public static let appVersion = "1.0.5"
 
     static func resolvedVersion(in bundle: Bundle) -> String {
         guard let raw = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
