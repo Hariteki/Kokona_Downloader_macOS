@@ -235,7 +235,7 @@ final class ApiServiceTests: XCTestCase {
             XCTAssertEqual(body["host"] as? String, "127.0.0.1")
             XCTAssertEqual(body["port"] as? Int, env.port)
             XCTAssertEqual(body["version"] as? String, ApiServer.resolvedAppVersion)
-            XCTAssertEqual(body["version"] as? String, "1.0.3")
+            XCTAssertEqual(body["version"] as? String, "1.0.4")
 
             let stats = try await env.send("GET", "/api/stats", headers: ["X-Kokona-Secret": token])
             XCTAssertEqual(stats.status, 200)
@@ -353,7 +353,7 @@ final class ApiServiceTests: XCTestCase {
             XCTAssertEqual(body["ok"] as? Bool, true)
             XCTAssertEqual(body["app"] as? String, "KokonaDownloader")
             XCTAssertEqual(body["version"] as? String, ApiServer.resolvedAppVersion)
-            XCTAssertEqual(body["version"] as? String, "1.0.3")
+            XCTAssertEqual(body["version"] as? String, "1.0.4")
 
             let nope = try await env.send("GET", "/api/nope", headers: env.authed)
             XCTAssertEqual(nope.status, 404)

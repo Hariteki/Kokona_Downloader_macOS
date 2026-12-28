@@ -41,7 +41,7 @@ export function makeChrome(options = {}) {
       id: options.extensionId || options.id || 'test-extension-id',
       lastError: undefined,
       getURL: (p) => 'chrome-extension://' + (options.extensionId || options.id || 'test-extension-id') + '/' + p,
-      getManifest: () => ({ version: options.version || '2.6.2' }),
+      getManifest: () => ({ version: options.version || '2.6.3' }),
       onInstalled: makeEvent(),
       onStartup: makeEvent(),
       onMessage: makeEvent(),

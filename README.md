@@ -2,7 +2,7 @@
 
 海兔下载器是一款 macOS 上的下载工具：装好后，在浏览器里点下载会自动交给它，分几段同时下；复制磁力链接也能下 BT。
 
-**当前版本**：客户端 1.0.3 · 浏览器扩展 2.6.2
+**当前版本**：客户端 1.0.4 · 浏览器扩展 2.6.3
 
 ![主界面](assets/screenshots/main.png)
 
@@ -26,8 +26,8 @@
 
 去 [Releases](https://github.com/Hariteki/Kokona_Downloader_macOS/releases/latest) 下载两个文件：
 
-- **客户端**：`KokonaDownloader-1.0.3-macos.zip`，解压后把「海兔下载器」拖进「应用程序」。
-- **浏览器扩展**：`kokona-extension-v2-2.6.2.zip`，解压后得到含 `manifest.json` 的文件夹；在 Edge / Chrome 地址栏打开 `edge://extensions` / `chrome://extensions`，开「开发人员模式」，点「加载解压缩的扩展」（Chrome 叫「加载已解压的扩展程序」），选这个文件夹。
+- **客户端**：`KokonaDownloader-1.0.4-macos.zip`，解压后把「海兔下载器」拖进「应用程序」。
+- **浏览器扩展**：`kokona-extension-v2-2.6.3.zip`，解压后得到含 `manifest.json` 的文件夹；在 Edge / Chrome 地址栏打开 `edge://extensions` / `chrome://extensions`，开「开发人员模式」，点「加载解压缩的扩展」（Chrome 叫「加载已解压的扩展程序」），选这个文件夹。
 
 首次使用：
 

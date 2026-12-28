@@ -778,7 +778,7 @@ test('首次自动配对：未配对扩展自动 POST /api/pair 获取专用令�
     assert.equal(pairReq.headers['x-kokona-extension-id'], OFFICIAL_EXT_ID);
     const pairBody = JSON.parse(pairReq.body);
     assert.ok(pairBody.installId && pairBody.installId.length > 0, '配对请求缺少 installId');
-    assert.equal(pairBody.extensionVersion, '2.6.2');
+    assert.equal(pairBody.extensionVersion, '2.6.3');
 
     const stored = (await chrome.storage.local.get('settings')).settings;
     assert.equal(stored.secret, 'auto-token-1');

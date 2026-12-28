@@ -62,7 +62,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kokona.KokonaDownloader
         PRODUCT_NAME: KokonaDownloader
-        MARKETING_VERSION: 1.0.3
+        MARKETING_VERSION: 1.0.4
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Resources/Info.plist
