@@ -87,6 +87,8 @@ test('mapDownloadResponse 覆盖各状态码', () => {
   assert.equal(mapDownloadResponse(409, null).duplicate, true);
   assert.equal(mapDownloadResponse(409, null).ok, true);
   assert.equal(mapDownloadResponse(423, null).code, 'busy');
+  assert.equal(mapDownloadResponse(400, { error: 'bt_disabled' }).message, 'BitTorrent 功能已在客户端设置中关闭');
+  assert.equal(mapDownloadResponse(400, { message: '目录不可写' }).message, '目录不可写');
   assert.equal(mapDownloadResponse(500, null).code, 'server');
   assert.equal(mapDownloadResponse(418, null).code, 'http');
 });

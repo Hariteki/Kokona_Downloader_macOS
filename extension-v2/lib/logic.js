@@ -114,6 +114,11 @@ export function mapDownloadResponse(status, body) {
   if (status === 401) return { ok: false, code: 'unauthorized', message: '连接密钥错误，请点击工具栏图标重新粘贴密钥' };
   if (status === 409) return { ok: true, duplicate: true, gid: b.gid || '' };
   if (status === 423) return { ok: false, code: 'busy', message: '客户端正忙（并发请求已满），请稍后重试' };
+  if (status === 400) {
+    if (b.error === 'bt_disabled') return { ok: false, code: 'bt-disabled', message: 'BitTorrent 功能已在客户端设置中关闭' };
+    if (b.message) return { ok: false, code: 'bad-request', message: String(b.message) };
+    return { ok: false, code: 'bad-request', message: '请求无效，请检查下载地址' };
+  }
   if (status >= 500) return { ok: false, code: 'server', message: '客户端返回错误 HTTP ' + status };
   return { ok: false, code: 'http', message: '客户端返回 HTTP ' + status };
 }

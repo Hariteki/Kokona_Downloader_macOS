@@ -15,11 +15,13 @@
     .group { margin-bottom: 14px; overflow: hidden; }
     .row { padding: 14px 16px; }
     .row.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-    .row-title { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+    .row-title { display: block; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+    .row-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--text-2); }
+    label.switch-row { cursor: pointer; }
     .divider { height: 1px; margin: 0 16px; background: var(--stroke); }
 
     .grid { display: grid; grid-template-columns: 1fr 120px; gap: 12px; padding: 14px 16px; }
-    .field label { display: block; margin: 0 0 6px 2px; font-size: 11.5px; font-weight: 500; color: var(--text-2); }
+    .field label { display: block; margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--text-2); }
     .field input {
       width: 100%;
       height: 38px;
@@ -38,7 +40,7 @@
     input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
     .inline-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .inline-row .btn { width: auto; min-height: 36px; }
+    .inline-row .btn { width: auto; min-height: 40px; }
 
     .state { font-size: 12px; font-weight: 500; color: var(--text-3); }
     .state.ok { color: var(--green); }
@@ -50,32 +52,38 @@
     .hint.ok { color: var(--green); }
     .hint.warn { color: var(--amber); }
     .hint.err { color: var(--red); }
-    #save { width: auto; min-height: 38px; padding: 0 24px; }
+    #save { width: auto; min-height: 40px; padding: 0 24px; }
   </style>
 </head>
 <body>
   <div class="page">
   <header class="page-header">
-    <img src="../icons/icon32.png" alt="">
+    <img src="../icons/icon128.png" alt="">
     <h1>扩展设置</h1>
   </header>
 
   <section class="card group">
-    <div class="row switch-row">
-      <span class="row-title">自动接管浏览器下载</span>
-      <label class="switch">
-        <input id="autoCapture" type="checkbox">
+    <label class="row switch-row">
+      <span>
+        <span id="autoCaptureTitle" class="row-title">自动接管浏览器下载</span>
+        <span class="row-sub">网页里点下载链接时自动交给海兔下载</span>
+      </span>
+      <span class="switch">
+        <input id="autoCapture" type="checkbox" aria-labelledby="autoCaptureTitle">
         <span class="track"></span>
-      </label>
-    </div>
+      </span>
+    </label>
     <div class="divider"></div>
-    <div class="row switch-row">
-      <span class="row-title">把网页内联文件改为下载</span>
-      <label class="switch">
-        <input id="forceAttachment" type="checkbox">
+    <label class="row switch-row">
+      <span>
+        <span id="forceAttachmentTitle" class="row-title">把网页直接打开的文件改为下载</span>
+        <span class="row-sub">例如 PDF、图片等原本直接在浏览器里打开的文件，改为交给海兔</span>
+      </span>
+      <span class="switch">
+        <input id="forceAttachment" type="checkbox" aria-labelledby="forceAttachmentTitle">
         <span class="track"></span>
-      </label>
-    </div>
+      </span>
+    </label>
   </section>
 
   <section class="card group">
@@ -91,8 +99,8 @@
     </div>
     <div class="divider"></div>
     <div class="row inline-row">
-      <button id="paste" class="btn">手动配对（粘贴密钥）</button>
-      <span id="secretState" class="state">读取中…</span>
+      <button id="paste" class="btn">粘贴密钥并连接</button>
+      <span id="secretState" class="state" role="status" aria-live="polite">读取中…</span>
     </div>
   </section>
 

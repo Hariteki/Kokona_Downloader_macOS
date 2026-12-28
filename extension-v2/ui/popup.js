@@ -1,18 +1,20 @@
 const dot = document.getElementById('dot');
+const statusText = document.getElementById('statusText');
 const pasteBtn = document.getElementById('paste');
 const pairRow = document.getElementById('pairRow');
 const grantRow = document.getElementById('grantRow');
 const grantBtn = document.getElementById('grant');
 const optionsLink = document.getElementById('options');
 
-/** 状态只用圆点颜色表示，文字放 title 里悬停可见。 */
+/** 状态同时用圆点颜色和常驻文字表示，不再只靠悬停。 */
 function setStatus(state, text) {
   dot.className = 'dot' + (state === 'on' ? ' on' : state === 'err' ? ' err' : state === 'paused' ? ' paused' : '');
   dot.title = text || '';
+  statusText.textContent = text || '未知状态';
 }
 
 function describe(status, settings) {
-  if (!status) return ['', '未知状态'];
+  if (!status) return ['', '无法读取状态'];
   if (!status.online) return ['off', '客户端未运行'];
   if (!status.keyValid) {
     return ['err', settings && settings.secret ? '密钥失效，正在尝试自动重新配对' : '等待自动配对'];
@@ -40,17 +42,18 @@ function applySiteUI(site, ruleSite = '') {
   const active = !!(site && ruleSite);
   siteBtn.dataset.ruleSite = ruleSite;
   siteBtn.classList.toggle('bypassed', active);
-  siteHint.hidden = !active;
-  siteHint.textContent = active && ruleSite !== site
-    ? `当前网站沿用 ${ruleSite} 的规则。恢复将影响该域及其子域。`
-    : '已关闭接管本网站的下载';
   if (!site) {
+    siteBtn.style.display = 'none';
     siteBtn.disabled = true;
-    siteBtn.textContent = '不要接管本网站下载';
-    siteBtn.title = '当前页面不支持（浏览器内部页面）';
+    siteHint.hidden = false;
+    siteHint.textContent = '当前页面不支持接管（浏览器内部页面）';
     return;
   }
+  siteBtn.style.display = '';
   siteBtn.disabled = false;
+  const parentRule = active && ruleSite !== site;
+  siteHint.hidden = !parentRule;
+  siteHint.textContent = parentRule ? `当前网站沿用 ${ruleSite} 的规则。恢复将影响该域及其子域。` : '';
   siteBtn.textContent = active ? `恢复接管 · ${ruleSite}` : `不要接管本网站下载 · ${site}`;
   siteBtn.title = active
     ? `移除 ${ruleSite} 的放行规则（含子域）`
@@ -67,10 +70,14 @@ siteBtn.addEventListener('click', async () => {
   if (siteBtn.disabled) return;
   const ruleSite = siteBtn.dataset.ruleSite;
   siteBtn.disabled = true;
-  const r = await chrome.runtime.sendMessage({ type: 'set-site-bypass', url: tabUrl, ruleSite, bypassed: !ruleSite });
-  siteBtn.disabled = false;
-  if (r && (r.ok || r.code === 'rule-changed')) applySiteUI(r.site, r.ruleSite);
-  else applySiteUI('');
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'set-site-bypass', url: tabUrl, ruleSite, bypassed: !ruleSite });
+    if (r && (r.ok || r.code === 'rule-changed')) applySiteUI(r.site, r.ruleSite);
+    else applySiteUI('');
+  } catch {
+    setStatus('err', '操作失败，请重试');
+    siteBtn.disabled = false;
+  }
 });
 
 function setCaptureUI(enabled, source) {
@@ -91,14 +98,21 @@ async function doToggle() {
   toggling = true;
   const next = captureToggle.classList.contains('off');
   captureToggle.style.opacity = '0.6';
-  const r = await chrome.runtime.sendMessage({ type: 'toggle-intercept', enabled: next });
-  captureToggle.style.opacity = '';
-  if (r && r.ok) {
-    setCaptureUI(r.enabled, r.source);
-    const [state, text] = describe(r.status);
-    setStatus(state, text);
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'toggle-intercept', enabled: next });
+    if (r && r.ok) {
+      setCaptureUI(r.enabled, r.source);
+      const [state, text] = describe(r.status);
+      setStatus(state, text);
+    } else {
+      setStatus('err', '切换失败，请重试');
+    }
+  } catch {
+    setStatus('err', '切换失败，请重试');
+  } finally {
+    captureToggle.style.opacity = '';
+    toggling = false;
   }
-  toggling = false;
 }
 
 captureToggle.addEventListener('click', doToggle);
@@ -149,53 +163,62 @@ pasteBtn.addEventListener('click', async () => {
   pasteBtn.disabled = true;
   clearTimeout(pasteTimer);
   pasteBtn.textContent = '正在读取剪贴板…';
-  const secret = await readClipboardSecret();
+  try {
+    const secret = await readClipboardSecret();
 
-  if (secret === null) {
-    setStatus('err', '无法读取剪贴板');
-    flashPaste('无法读取剪贴板');
-    pasteBtn.disabled = false;
-    return;
-  }
-  if (!secret) {
-    setStatus('err', '剪贴板没有内容');
-    flashPaste('剪贴板没有密钥');
-    pasteBtn.disabled = false;
-    return;
-  }
+    if (secret === null) {
+      setStatus('err', '无法读取剪贴板');
+      flashPaste('无法读取剪贴板');
+      return;
+    }
+    if (!secret) {
+      setStatus('err', '剪贴板没有内容');
+      flashPaste('剪贴板没有密钥');
+      return;
+    }
 
-  // 先验证再保存，错了就不写进 storage
-  const test = await chrome.runtime.sendMessage({ type: 'test-connection', settings: { secret } });
-  if (test && test.ok) {
-    await chrome.runtime.sendMessage({ type: 'save-settings', patch: { secret } });
-    setStatus('on', '已连接');
-    flashPaste('已连接');
-  } else if (test && test.code === 'unauthorized') {
-    setStatus('err', '密钥错误');
-    flashPaste('密钥错误，请重新复制');
-  } else if (test && test.code === 'offline') {
-    // 客户端没运行时也保存，启动后会自动连上
-    await chrome.runtime.sendMessage({ type: 'save-settings', patch: { secret } });
-    setStatus('off', '客户端未运行（密钥已保存）');
-    flashPaste('密钥已保存（客户端未运行）');
-  } else {
-    setStatus('err', '连接失败：' + ((test && test.code) || '未知'));
-    flashPaste('连接失败，请重试');
+    // 先验证再保存，错了就不写进 storage
+    const test = await chrome.runtime.sendMessage({ type: 'test-connection', settings: { secret } });
+    if (test && test.ok) {
+      await chrome.runtime.sendMessage({ type: 'save-settings', patch: { secret } });
+      pairRow.style.display = 'none';
+      setStatus('on', '已连接');
+      flashPaste('已连接');
+    } else if (test && test.code === 'unauthorized') {
+      setStatus('err', '密钥错误');
+      flashPaste('密钥错误，请重新复制');
+    } else if (test && test.code === 'offline') {
+      // 客户端没运行时也保存，启动后会自动连上
+      await chrome.runtime.sendMessage({ type: 'save-settings', patch: { secret } });
+      setStatus('off', '客户端未运行（密钥已保存）');
+      flashPaste('密钥已保存（客户端未运行）');
+    } else {
+      setStatus('err', '连接失败：' + ((test && test.code) || '未知'));
+      flashPaste('连接失败，请重试');
+    }
+  } catch {
+    setStatus('err', '操作失败，请重试');
+    flashPaste('操作失败，请重试');
+  } finally {
+    pasteBtn.disabled = false;
   }
-  pasteBtn.disabled = false;
 });
 
 grantBtn.addEventListener('click', async () => {
   grantBtn.disabled = true;
-  const r = await chrome.runtime.sendMessage({ type: 'request-host-access' });
-  grantBtn.disabled = false;
-  if (r && r.ok) {
-    grantRow.style.display = 'none';
-    return;
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'request-host-access' });
+    if (r && r.ok) {
+      grantRow.style.display = 'none';
+      return;
+    }
+    grantBtn.textContent = '未获得授权 · 点击重试';
+    setTimeout(() => { grantBtn.textContent = '授权访问网站'; }, 3000);
+  } catch {
+    setStatus('err', '授权失败，请重试');
+  } finally {
+    grantBtn.disabled = false;
   }
-  const original = '授权访问网站';
-  grantBtn.textContent = '未授权 · 点击重试';
-  setTimeout(() => { grantBtn.textContent = original; }, 3000);
 });
 
 optionsLink.addEventListener('click', (e) => {
@@ -203,4 +226,7 @@ optionsLink.addEventListener('click', (e) => {
   chrome.runtime.openOptionsPage();
 });
 
-refresh().catch(() => setStatus('err', '无法读取状态'));
+refresh().catch(() => {
+  setStatus('err', '无法读取状态');
+  captureToggle.style.opacity = '0.5';
+});

@@ -13,14 +13,14 @@ struct AppThemeDefinition: Identifiable {
 
 enum AppThemes {
     static let builtIn: [AppThemeDefinition] = [
-        AppThemeDefinition(id: "system", name: "跟随系统", accentHex: "0078D4", lightAccentHex: "1675D8", lightFillHex: "1675D8"),
-        AppThemeDefinition(id: "orchid", name: "星岚紫", accentHex: "8B7CF7", lightAccentHex: "6C5CE7", lightFillHex: "6C5CE7"),
-        AppThemeDefinition(id: "ocean", name: "海雾青", accentHex: "35BCCB", lightAccentHex: "0E8496", lightFillHex: "0E8496"),
-        AppThemeDefinition(id: "sakura", name: "樱花粉", accentHex: "F472B6", lightAccentHex: "D1317A", lightFillHex: "D1317A"),
-        AppThemeDefinition(id: "sunset", name: "落日橙", accentHex: "F97316", lightAccentHex: "CE4D0D", lightFillHex: "CE4D0D"),
-        AppThemeDefinition(id: "forest", name: "松翠绿", accentHex: "2FBF8F", lightAccentHex: "10885E", lightFillHex: "10885E"),
-        AppThemeDefinition(id: "crimson", name: "绯红", accentHex: "EF4444", lightAccentHex: "D33A3A", lightFillHex: "D33A3A"),
-        AppThemeDefinition(id: "amber", name: "琥珀金", accentHex: "F5B944", lightAccentHex: "AB6808", lightFillHex: "AB6808")
+        AppThemeDefinition(id: "system", name: "跟随系统", accentHex: "0078D4", lightAccentHex: "0F63B8", lightFillHex: "0F63B8"),
+        AppThemeDefinition(id: "orchid", name: "星岚紫", accentHex: "8B7CF7", lightAccentHex: "5947D6", lightFillHex: "5947D6"),
+        AppThemeDefinition(id: "ocean", name: "海雾青", accentHex: "35BCCB", lightAccentHex: "0B6B7A", lightFillHex: "0B6B7A"),
+        AppThemeDefinition(id: "sakura", name: "樱花粉", accentHex: "F472B6", lightAccentHex: "B02563", lightFillHex: "B02563"),
+        AppThemeDefinition(id: "sunset", name: "落日橙", accentHex: "F97316", lightAccentHex: "A83E08", lightFillHex: "A83E08"),
+        AppThemeDefinition(id: "forest", name: "松翠绿", accentHex: "2FBF8F", lightAccentHex: "0B6E4C", lightFillHex: "0B6E4C"),
+        AppThemeDefinition(id: "crimson", name: "绯红", accentHex: "EF4444", lightAccentHex: "B82A2A", lightFillHex: "B82A2A"),
+        AppThemeDefinition(id: "amber", name: "琥珀金", accentHex: "F5B944", lightAccentHex: "8A5206", lightFillHex: "8A5206")
     ]
 
     static func find(_ id: String?) -> AppThemeDefinition {
@@ -59,23 +59,56 @@ enum AppThemes {
         if def.id == "system" { return Color(nsColor: .controlAccentColor) }
         return Color(hex: def.accentHex)
     }
+
+    /// 放在主题色实底上的文字颜色：取黑/白里对比度更高的一个。
+    static func onAccentColor(id: String?, scheme: ColorScheme) -> Color {
+        let def = find(id)
+        let hex = scheme == .dark ? def.accentHex : def.lightFillHex
+        if def.id == "system" { return .white }
+        guard let rgb = rgbComponents(hex) else { return .white }
+        let lum = relativeLuminance(rgb)
+        let onWhite = 1.05 / (lum + 0.05)
+        let onBlack = (lum + 0.05) / 0.05
+        return onBlack > onWhite ? Color.black.opacity(0.88) : .white
+    }
+
+    private static func rgbComponents(_ hex: String) -> (Double, Double, Double)? {
+        var value: UInt64 = 0
+        guard Scanner(string: hex).scanHexInt64(&value), hex.count == 6 else { return nil }
+        return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
+    }
+
+    private static func relativeLuminance(_ rgb: (Double, Double, Double)) -> Double {
+        func channel(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * channel(rgb.0) + 0.7152 * channel(rgb.1) + 0.0722 * channel(rgb.2)
+    }
 }
 
 enum AppSemanticColors {
     static func warning(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .orange : Color(hex: "FB9B50")
+        scheme == .dark ? .orange : Color(hex: "A14A0A")
     }
     static func success(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .green : Color(hex: "12E87F")
+        scheme == .dark ? .green : Color(hex: "0B7A4B")
     }
     static func danger(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .red : Color(hex: "FF4242")
+        scheme == .dark ? .red : Color(hex: "B3261E")
     }
     static func info(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .blue : Color(hex: "3EA5FF")
+        scheme == .dark ? .blue : Color(hex: "0B63B5")
     }
     static func muted(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .secondary : Color(hex: "667080")
+        scheme == .dark ? .secondary : Color(hex: "5A6472")
+    }
+}
+
+/// 文字层级色：浅色下 .secondary 对比不足，用加深的半透明黑保证 ≥4.5:1。
+enum AppTextColors {
+    static func secondary(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.secondary : Color.black.opacity(0.72)
+    }
+    static func tertiary(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.56) : Color.black.opacity(0.52)
     }
 }
 
@@ -134,9 +167,9 @@ struct AppBackdrop: View {
             if scheme == .light {
                 LinearGradient(colors: [Color(hex: "F2EFF4"), Color(hex: "E4DFE8")],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                RadialGradient(colors: [accent.opacity(0.38), .clear],
+                RadialGradient(colors: [accent.opacity(0.16), .clear],
                                center: .topLeading, startRadius: 20, endRadius: 560)
-                RadialGradient(colors: [accent.opacity(0.24), .clear],
+                RadialGradient(colors: [accent.opacity(0.10), .clear],
                                center: .bottomTrailing, startRadius: 30, endRadius: 600)
                 LinearGradient(colors: [Color.black.opacity(0.03), Color.black.opacity(0.0)],
                                startPoint: .top, endPoint: .bottom)
@@ -144,7 +177,7 @@ struct AppBackdrop: View {
                 VisualEffectBackground(material: .underWindowBackground, blendingMode: .behindWindow)
                 RadialGradient(colors: [accent.opacity(0.24), .clear],
                                center: .topLeading, startRadius: 30, endRadius: 560)
-                RadialGradient(colors: [Color(hex: "7C3AED").opacity(0.16), .clear],
+                RadialGradient(colors: [accent.opacity(0.12), .clear],
                                center: .bottomTrailing, startRadius: 40, endRadius: 600)
                 LinearGradient(colors: [Color.black.opacity(0.30), Color.black.opacity(0.12)],
                                startPoint: .top, endPoint: .bottom)
@@ -278,7 +311,7 @@ struct CardBackground: ViewModifier {
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(emphasized ? accent.opacity(0.88)
-                                                 : (scheme == .dark ? Color.white.opacity(0.15) : Color.white.opacity(0.70)),
+                                                 : (scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)),
                                       lineWidth: emphasized ? 1.4 : 1)
                 )
                 .shadow(color: showShadow ? Color.black.opacity(scheme == .dark ? 0.18 : 0.06) : .clear,
@@ -317,7 +350,7 @@ private func brightenedGlassForeground(_ color: Color, scheme: ColorScheme, amou
 private struct GlassTintedCapsuleButtonStyle: ButtonStyle {
     let color: Color
     let weight: Font.Weight
-    var tintOpacity: Double = 0.20
+    var tintOpacity: Double = 0.12
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var scheme
 
@@ -328,7 +361,32 @@ private struct GlassTintedCapsuleButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .glassEffect(.regular.tint(color.opacity(tintOpacity)).interactive(), in: Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : (scheme == .dark ? 0.55 : 0.42))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1.0) : (scheme == .dark ? 0.50 : 0.42))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
+            .contentShape(Capsule())
+    }
+}
+
+/// 主操作按钮：实心主题色胶囊 + 自动对比的墨色文字，和次按钮一眼可分。
+private struct PrimaryActionButtonStyle: ButtonStyle {
+    let fill: Color
+    let foreground: Color
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(fill.opacity(configuration.isPressed ? 0.84 : 1.0))
+                    .overlay(Capsule().strokeBorder(foreground.opacity(0.10), lineWidth: 1))
+            )
+            .opacity(isEnabled ? 1.0 : (scheme == .dark ? 0.50 : 0.42))
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
             .contentShape(Capsule())
@@ -337,14 +395,20 @@ private struct GlassTintedCapsuleButtonStyle: ButtonStyle {
 
 private struct PrimaryActionButtonModifier: ViewModifier {
     let color: Color
+    @Environment(\.colorScheme) private var scheme
+
+    private var ink: Color {
+        guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return .white }
+        func channel(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let lum = 0.2126 * channel(ns.redComponent) + 0.7152 * channel(ns.greenComponent) + 0.0722 * channel(ns.blueComponent)
+        let onWhite = 1.05 / (lum + 0.05)
+        let onBlack = (lum + 0.05) / 0.05
+        return onBlack > onWhite ? Color.black.opacity(0.88) : .white
+    }
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.buttonStyle(GlassTintedCapsuleButtonStyle(color: color, weight: .semibold))
-        } else {
-            content.buttonStyle(AccentButtonStyle(color: color))
-        }
+        content.buttonStyle(PrimaryActionButtonStyle(fill: color, foreground: ink))
     }
 }
 
@@ -390,6 +454,8 @@ struct AccentButtonStyle: ButtonStyle {
                     )
             )
             .opacity(isEnabled ? 1.0 : 0.42)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
             .contentShape(Capsule())
     }
 }
@@ -424,13 +490,18 @@ struct SoftButtonStyle: ButtonStyle {
                               : Color.black.opacity(configuration.isPressed ? 0.12 : 0.06))
                 }
             }
+            .opacity(isEnabled ? 1.0 : (scheme == .dark ? 0.50 : 0.42))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
             .contentShape(Capsule())
     }
 }
 
 struct IconButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
     var tint: Color?
+    var size: CGFloat = 30
 
     func makeBody(configuration: Configuration) -> some View {
         let foreground = tint.map { brightenedGlassForeground($0, scheme: scheme) }
@@ -438,7 +509,10 @@ struct IconButtonStyle: ButtonStyle {
         return configuration.label
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(foreground)
-            .frame(width: 28, height: 28)
+            .frame(width: size, height: size)
+            .opacity(isEnabled ? 1.0 : (scheme == .dark ? 0.50 : 0.42))
+            .scaleEffect(configuration.isPressed ? 0.93 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: configuration.isPressed)
             .background(
                 Circle().fill(tint.map { $0.opacity(configuration.isPressed ? 0.22 : 0.12) }
                               ?? (scheme == .dark
@@ -477,7 +551,7 @@ struct GlassIconButtonStyle: ButtonStyle {
                 .scaleEffect(configuration.isPressed ? 0.93 : 1.0)
                 .animation(.spring(response: 0.25, dampingFraction: 0.72), value: configuration.isPressed)
         } else {
-            IconButtonStyle(tint: tint).makeBody(configuration: configuration)
+            IconButtonStyle(tint: tint, size: size).makeBody(configuration: configuration)
         }
     }
 }

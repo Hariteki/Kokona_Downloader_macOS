@@ -30,7 +30,7 @@ struct ProgressPanelView: View {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ink)
-                    Text("正在下载 \(model.tasks.count) 个任务")
+                    Text("下载任务 \(model.tasks.count) 个")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(ink)
                 }
@@ -40,17 +40,24 @@ struct ProgressPanelView: View {
                     onShowMain()
                 } label: {
                     Text("主界面")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(ink)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(ink.opacity(0.12)))
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .help("打开主窗口")
+                .accessibilityLabel("打开主窗口")
                 Button {
                     onClose()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(ink.opacity(0.78))
-                        .frame(width: 18, height: 18)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(ink.opacity(0.85))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(ink.opacity(0.08)))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -71,8 +78,7 @@ struct ProgressPanelView: View {
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(ink)
                     }
-                    ProgressBar(progress: task.displayProgress, tint: ink)
-                        .frame(height: 4)
+                    ProgressBar(progress: task.displayProgress, tint: ink, height: 4)
                     HStack(spacing: 6) {
                         if task.isVerifying {
                             Text("校验中")
@@ -91,8 +97,11 @@ struct ProgressPanelView: View {
                         Spacer()
                         Text("\(Format.bytes(task.displayCompletedLength)) / \(Format.bytes(task.totalLength))")
                     }
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
                     .foregroundStyle(ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
                 .padding(.horizontal, 1)
                 .padding(.vertical, 2)
@@ -100,8 +109,8 @@ struct ProgressPanelView: View {
 
             if model.tasks.count > 3 {
                 Text("还有 \(model.tasks.count - 3) 个任务…")
-                    .font(.system(size: 10))
-                    .foregroundStyle(ink)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ink.opacity(0.85))
             }
         }
         .padding(12)

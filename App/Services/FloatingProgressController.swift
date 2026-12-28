@@ -38,10 +38,15 @@ final class FloatingProgressController {
             isDismissed = false
             dismissedTaskIDs.removeAll()
         }
-        model.tasks = active
+        // 正在下载的排前面，暂停的排后面，避免浮窗只看到暂停任务
+        let order: [TaskState: Int] = [.active: 0, .waiting: 1, .seeding: 2, .paused: 3]
+        model.tasks = active.sorted {
+            let l = order[$0.state] ?? 4, r = order[$1.state] ?? 4
+            return l == r ? $0.taskNumber < $1.taskNumber : l < r
+        }
         ensurePanel()
         applyAppearance()
-        layoutPanel(count: min(3, active.count))
+        layoutPanel(taskCount: active.count)
         panel?.orderFrontRegardless()
     }
 
@@ -92,10 +97,11 @@ final class FloatingProgressController {
         panel = p
     }
 
-    private func layoutPanel(count: Int) {
+    private func layoutPanel(taskCount: Int) {
         guard let panel else { return }
         let width: CGFloat = 320
-        let height: CGFloat = 44 + CGFloat(count) * 54
+        let visible = min(3, taskCount)
+        let height: CGFloat = 44 + CGFloat(visible) * 56 + (taskCount > 3 ? 21 : 0)
         let oldFrame = panel.frame
         if !didSetInitialPosition {
             didSetInitialPosition = true

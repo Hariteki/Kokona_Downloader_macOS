@@ -170,9 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.alertStyle = .informational
         alert.messageText = "允许浏览器扩展连接？"
         alert.informativeText = "浏览器扩展正在请求与海兔下载器配对。\n只有在你刚刚安装扩展或重新发起配对时才应允许。\n\n配对标识：\(String(installId.prefix(12)))…"
-        alert.addButton(withTitle: "允许")
+        // 默认按钮给「拒绝」，回车不会误批准；Esc 等同拒绝
         alert.addButton(withTitle: "拒绝")
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.addButton(withTitle: "允许")
+        alert.buttons.first?.keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {

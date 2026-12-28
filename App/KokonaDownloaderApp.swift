@@ -34,11 +34,13 @@ struct KokonaDownloaderApp: App {
                     Task { await state.pauseAll() }
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(state.count(for: .active) == 0)
 
                 Button("全部继续") {
                     Task { await state.resumeAll() }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(state.count(for: .paused) == 0)
             }
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {

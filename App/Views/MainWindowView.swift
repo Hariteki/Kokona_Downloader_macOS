@@ -6,6 +6,7 @@ struct MainWindowView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.colorScheme) private var scheme
     @State private var showClearConfirm = false
+    @FocusState private var searchFocused: Bool
 
     private var accent: Color { AppThemes.accentColor(id: state.settings.themeColorId, scheme: scheme) }
     private var accentFill: Color { AppThemes.accentFillColor(id: state.settings.themeColorId, scheme: scheme) }
@@ -51,7 +52,7 @@ struct MainWindowView: View {
         }
         .alert(item: $state.alert) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message),
-                  dismissButton: .default(Text("好")))
+                  dismissButton: .default(Text("知道了")))
         }
         .confirmationDialog("清除任务列表？", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("清除列表（不删除文件）", role: .destructive) {
@@ -66,12 +67,11 @@ struct MainWindowView: View {
     // MARK: - 主操作栏（左侧：新建下载 / 全部暂停 / 全部继续；右侧：工具图标按钮，同一水平线）
 
     private var actionBar: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Button {
                 state.showNewDownload = true
             } label: {
                 Label("新建下载", systemImage: "plus")
-                    .padding(.vertical, 1)
             }
             .primaryActionStyle(color: accentFill)
             .help("新建下载（⌘N）")
@@ -80,21 +80,19 @@ struct MainWindowView: View {
                 Task { await state.pauseAll() }
             } label: {
                 Label("全部暂停", systemImage: "pause.fill")
-                    .padding(.vertical, 1)
             }
             .secondaryActionStyle(color: accentFill)
-            .disabled(state.activeCount == 0 && state.count(for: .paused) == state.tasks.count)
-            .help("全部暂停")
+            .disabled(state.count(for: .active) == 0)
+            .help("全部暂停（⇧⌘P）")
 
             Button {
                 Task { await state.resumeAll() }
             } label: {
                 Label("全部继续", systemImage: "play.fill")
-                    .padding(.vertical, 1)
             }
             .secondaryActionStyle(color: accentFill)
             .disabled(state.count(for: .paused) == 0)
-            .help("全部继续")
+            .help("全部继续（⇧⌘R）")
 
             Spacer(minLength: 8)
 
@@ -105,25 +103,28 @@ struct MainWindowView: View {
                     } label: {
                         Image(systemName: "folder")
                     }
-                    .glassIconButtonStyle(size: 30)
+                    .glassIconButtonStyle(size: 32)
                     .help("打开下载目录")
+                    .accessibilityLabel("打开下载目录")
 
                     Button {
                         showClearConfirm = true
                     } label: {
                         Image(systemName: "trash")
                     }
-                    .glassIconButtonStyle(size: 30)
+                    .glassIconButtonStyle(size: 32)
                     .disabled(state.tasks.isEmpty)
                     .help("清除任务列表")
+                    .accessibilityLabel("清除任务列表")
 
                     Button {
                         state.openSettings()
                     } label: {
                         Image(systemName: "gearshape.fill")
                     }
-                    .glassIconButtonStyle(size: 30)
+                    .glassIconButtonStyle(size: 32)
                     .help("设置（⌘,）")
+                    .accessibilityLabel("设置")
                 }
             }
         }
@@ -150,28 +151,39 @@ struct MainWindowView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.85) : Color.black)
-                TextField("", text: $state.searchText,
+                    .accessibilityHidden(true)
+                TextField("搜索任务", text: $state.searchText,
                           prompt: Text("搜索任务")
-                            .foregroundColor(scheme == .dark ? Color.primary.opacity(0.55) : Color.black.opacity(0.45)))
+                            .foregroundColor(scheme == .dark ? Color.primary.opacity(0.62) : Color.black.opacity(0.60)))
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(scheme == .dark ? Color.primary : Color.black)
+                    .focused($searchFocused)
+                    .accessibilityLabel("搜索任务")
                 if !state.searchText.isEmpty {
                     Button {
                         state.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.80) : Color.black)
+                            .font(.system(size: 12))
+                            .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.85) : Color.black)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help("清除搜索")
+                    .accessibilityLabel("清除搜索")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
             .padding(.vertical, 7)
             // 宽度随窗口收缩，避免最小窗口下挤压缩短筛选页签
             .frame(minWidth: 140, maxWidth: 240)
             .glassPill(fallbackFill: Color.primary.opacity(scheme == .dark ? 0.12 : 0.05))
+            .overlay(
+                Capsule().strokeBorder(accent.opacity(searchFocused ? 0.75 : 0), lineWidth: 1.5)
+            )
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
@@ -179,16 +191,18 @@ struct MainWindowView: View {
 
     private func filterTab(_ filter: TaskFilter) -> some View {
         let selected = state.filter == filter
+        let count = state.count(for: filter)
         return Button {
             state.filter = filter
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(filter.title)
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                Text("\(state.count(for: filter))")
+                Text("\(count)")
                     .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .monospacedDigit()
                     .foregroundStyle(selected
-                                     ? accent.opacity(0.98)
+                                     ? accent
                                      : (scheme == .dark ? Color.primary.opacity(0.74) : Color.black))
             }
             .foregroundStyle(selected
@@ -199,6 +213,8 @@ struct MainWindowView: View {
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.15), value: selected)
+        .accessibilityLabel("\(filter.title)，\(count) 项")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     // MARK: - 任务列表（内容层使用标准材质卡片）
@@ -273,12 +289,12 @@ struct MainWindowView: View {
             Text(state.tasks.isEmpty ? "暂无下载任务" : "没有匹配的任务")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(scheme == .dark ? Color.primary : Color.black)
-            if !state.tasks.isEmpty {
-                Text("试试切换筛选条件或清空搜索关键词。")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.84) : Color.black)
-                    .multilineTextAlignment(.center)
-            }
+            Text(state.tasks.isEmpty ? "点击「新建下载」或按 ⌘N 添加第一个任务，也可以安装浏览器扩展自动接管下载。" : "试试切换筛选条件或清空搜索关键词。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.84) : Color.black.opacity(0.78))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 320)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -288,16 +304,25 @@ struct MainWindowView: View {
     // MARK: - 底部状态栏（纯文字）
 
     private var bottomBar: some View {
-        HStack(spacing: 10) {
+        let statusColor: Color = state.startupFailed
+            ? AppSemanticColors.danger(scheme)
+            : (state.isRunning ? AppSemanticColors.success(scheme) : AppSemanticColors.warning(scheme))
+        let statusText: String = state.startupFailed
+            ? "引擎启动失败"
+            : (state.isRunning ? "引擎运行中" : "引擎启动中…")
+        return HStack(spacing: 10) {
             Circle()
-                .fill(state.isRunning ? AppSemanticColors.success(scheme) : AppSemanticColors.warning(scheme))
-                .frame(width: 7, height: 7)
-                .shadow(color: (state.isRunning ? AppSemanticColors.success(scheme) : AppSemanticColors.warning(scheme)).opacity(0.45), radius: 3)
-            Text(state.isRunning ? "引擎运行中" : "引擎启动中…")
+                .fill(statusColor)
+                .frame(width: 8, height: 8)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
+                .shadow(color: statusColor.opacity(0.45), radius: 3)
+            Text(statusText)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.96) : Color.black)
+                .help(state.startupFailed ? "请检查设置中的端口是否被占用，或重新打开应用" : "")
             Text("活动 \(state.activeCount) · 等待 \(state.waitingCount) · 已结束 \(state.stoppedCount)")
                 .font(.system(size: 11.5))
+                .monospacedDigit()
                 .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.82) : Color.black)
                 .lineLimit(1)
             Spacer(minLength: 6)

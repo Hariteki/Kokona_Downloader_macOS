@@ -12,6 +12,10 @@ async function refresh() {
       titleEl.textContent = '海兔下载器已就绪';
       textEl.textContent = '已连接，可以开始下载了';
       stateEl.className = 'state ok';
+    } else if (status && status.online && status.keyValid === false) {
+      titleEl.textContent = '需要重新配对';
+      textEl.textContent = '已检测到主程序，但密钥校验失败，请在扩展设置里重新粘贴密钥';
+      stateEl.className = 'state err';
     } else if (status && status.online) {
       titleEl.textContent = '请打开海兔下载器主程序';
       textEl.textContent = '正在连接…';

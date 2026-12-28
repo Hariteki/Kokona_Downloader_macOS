@@ -117,6 +117,7 @@ final class AppState: ObservableObject {
     @Published var waitingCount: Int = 0
     @Published var stoppedCount: Int = 0
     @Published var isRunning: Bool = false
+    @Published var startupFailed: Bool = false
     @Published var showNewDownload: Bool = false
     @Published var magnetRequest: MagnetRequest?
     @Published var alert: UserAlert?
@@ -178,12 +179,14 @@ final class AppState: ObservableObject {
         floating = FloatingProgressController(state: self)
         startPolling()
 
+        startupFailed = false
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.host.start()
                 await MainActor.run {
                     self.isRunning = self.host.api.isListening
+                    self.startupFailed = false
                     if let request = self.magnetGate.markReady() {
                         self.presentMagnetConfirm(request)
                     }
@@ -193,6 +196,7 @@ final class AppState: ObservableObject {
                 await MainActor.run {
                     self.magnetGate.markNotReady()
                     self.isRunning = self.host.api.isListening
+                    self.startupFailed = true
                     let retained = self.magnetGate.hasPending
                         ? "\n通过磁力链接打开的请求已暂存，请重新打开应用后再试。"
                         : ""

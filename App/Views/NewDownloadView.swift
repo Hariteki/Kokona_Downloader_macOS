@@ -18,7 +18,7 @@ struct NewDownloadView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("新建下载")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 16, weight: .semibold))
 
             VStack(alignment: .leading, spacing: 5) {
                 Text("下载地址")
@@ -30,7 +30,7 @@ struct NewDownloadView: View {
                     if urlsText.isEmpty {
                         Text(verbatim: "https://example.com/file.zip\nmagnet:?xt=urn:btih:…")
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(AppTextColors.tertiary(scheme))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .allowsHitTesting(false)
@@ -40,6 +40,7 @@ struct NewDownloadView: View {
                         .font(.system(size: 12, design: .monospaced))
                         .scrollContentBackground(.hidden)
                         .padding(5)
+                        .accessibilityLabel("下载地址")
                 }
                 .frame(height: 84)
                 .background(
@@ -48,19 +49,41 @@ struct NewDownloadView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.65), lineWidth: 1)
+                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 1)
                 )
+            }
+
+            if !errorText.isEmpty {
+                ScrollView {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .accessibilityHidden(true)
+                        Text(errorText)
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .foregroundStyle(AppSemanticColors.danger(scheme))
+                }
+                .frame(maxHeight: 64)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("错误：\(errorText)")
             }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text("保存目录")
                     .font(.system(size: 12, weight: .semibold))
                 HStack(spacing: 8) {
-                    TextField("默认下载目录", text: $directory)
+                    TextField("留空使用默认下载目录", text: $directory)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5))
+                        .disabled(submitting)
+                        .help(directory)
+                        .accessibilityLabel("保存目录")
                     Button("浏览…") { chooseDirectory() }
                         .secondaryActionStyle(color: accentFill)
+                        .disabled(submitting)
                 }
             }
 
@@ -71,6 +94,8 @@ struct NewDownloadView: View {
                     Stepper(value: $connections, in: 1...64) {
                         Text("\(connections) 连接")
                             .font(.system(size: 12.5, design: .monospaced))
+                            .monospacedDigit()
+                            .frame(minWidth: 48, alignment: .trailing)
                     }
                 }
                 VStack(alignment: .leading, spacing: 5) {
@@ -81,23 +106,14 @@ struct NewDownloadView: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
                             .frame(width: 84)
+                            .disabled(submitting)
+                            .accessibilityLabel("单任务限速（MB/s）")
                         Text("MB/s")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppTextColors.secondary(scheme))
                     }
                 }
                 Spacer(minLength: 0)
-            }
-
-            if !errorText.isEmpty {
-                ScrollView {
-                    Text(errorText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppSemanticColors.danger(scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(maxHeight: 48)
             }
 
             Spacer(minLength: 0)
@@ -111,7 +127,8 @@ struct NewDownloadView: View {
                 Button {
                     submit()
                 } label: {
-                    Text(submitting ? "正在添加…" : "开始下载")
+                    Text(submitting ? "添加中…" : "开始下载")
+                        .frame(minWidth: 56)
                 }
                 .primaryActionStyle(color: accentFill)
                 .disabled(submitting || urlsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -120,7 +137,7 @@ struct NewDownloadView: View {
         }
         .interactiveDismissDisabled(submitting)
         .padding(16)
-        .frame(width: 460, height: 376)
+        .frame(width: 460, height: 416)
         .background(
             ZStack {
                 VisualEffectBackground(material: .popover, blendingMode: .behindWindow)

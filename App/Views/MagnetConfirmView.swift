@@ -18,17 +18,17 @@ struct MagnetConfirmView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("是否下载此磁力链接？")
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(request.name)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppTextColors.secondary(scheme))
                     .lineLimit(2)
+                    .help(request.name)
             }
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("磁力链接")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
                 ScrollView {
                     Text(request.magnet)
                         .font(.system(size: 11, design: .monospaced))
@@ -39,20 +39,21 @@ struct MagnetConfirmView: View {
                 .padding(9)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.thinMaterial)
+                        .fill(Color.primary.opacity(scheme == .dark ? 0.14 : 0.05))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.6), lineWidth: 1)
+                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 1)
                 )
 
                 Text("保存目录")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    TextField("保存目录", text: $directory)
+                    TextField("留空使用默认下载目录", text: $directory)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5))
+                        .help(directory)
+                        .accessibilityLabel("保存目录")
                     Button("浏览…") { chooseDirectory() }
                         .secondaryActionStyle(color: accentFill)
                 }
@@ -77,7 +78,7 @@ struct MagnetConfirmView: View {
             }
         }
         .padding(22)
-        .frame(width: 560, height: 380)
+        .frame(width: 560, height: 400)
         .background(
             ZStack {
                 VisualEffectBackground(material: .popover, blendingMode: .behindWindow)

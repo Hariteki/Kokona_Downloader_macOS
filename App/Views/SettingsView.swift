@@ -4,7 +4,7 @@ import KokonaCore
 
 enum SettingsLayout {
     static let width: CGFloat = 560
-    static let height: CGFloat = 350
+    static let height: CGFloat = 400
 }
 
 private enum SettingsCategory: String, CaseIterable, Identifiable {
@@ -45,6 +45,8 @@ struct SettingsView: View {
     @State private var loaded = false
     @State private var category: SettingsCategory = .general
     @State private var pairedExtensionCount = 0
+    @State private var showUnpairConfirm = false
+    @State private var loadedIntercept = true
 
     private var accent: Color { AppThemes.accentColor(id: draft.themeColorId, scheme: scheme) }
     private var accentFill: Color { AppThemes.accentFillColor(id: draft.themeColorId, scheme: scheme) }
@@ -61,6 +63,16 @@ struct SettingsView: View {
         .tint(accentFill)
         .preferredColorScheme(draft.theme == .system ? nil : (draft.theme == .dark ? .dark : .light))
         .onAppear(perform: load)
+        .onChange(of: category) { _ in errorText = "" }
+        .confirmationDialog("解除全部扩展配对？", isPresented: $showUnpairConfirm, titleVisibility: .visible) {
+            Button("全部解除", role: .destructive) {
+                state.host.pairing.revokeAll()
+                pairedExtensionCount = state.host.pairing.count
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所有已配对的浏览器扩展都需要重新配对才能继续使用。")
+        }
     }
 
     /// 内容滚动区 + 底部操作栏：macOS 26+ 用系统安全区栏与柔和滚动边缘模糊。
@@ -70,7 +82,9 @@ struct SettingsView: View {
             ScrollView {
                 scrollContent
             }
+            .id(category)
             .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .safeAreaBar(edge: .bottom) {
                 footer
             }
@@ -79,6 +93,7 @@ struct SettingsView: View {
                 ScrollView {
                     scrollContent
                 }
+                .id(category)
                 footer
             }
         }
@@ -128,6 +143,8 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .help("\(item.title)（⌘\(index + 1)）")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
             Spacer()
         }
@@ -143,7 +160,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("主题与外观")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.72) : Color.secondary)
+                    .foregroundStyle(AppTextColors.secondary(scheme))
                     .padding(.leading, 2)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 0) {
@@ -153,7 +170,8 @@ struct SettingsView: View {
                     }
                     cardDivider
                     settingRow("外观") {
-                        AppearanceSegmentedControl(selection: $draft.theme, accent: accentFill.opacity(0.82))
+                        AppearanceSegmentedControl(selection: $draft.theme, accent: accentFill,
+                                                  onAccent: AppThemes.onAccentColor(id: draft.themeColorId, scheme: scheme))
                     }
                 }
                 .padding(.horizontal, 12)
@@ -191,6 +209,8 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .help(def.name)
+        .accessibilityLabel(def.name)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     // MARK: - 下载
@@ -199,10 +219,12 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             sectionCard("保存位置") {
                 settingRow("下载目录") {
-                    TextField("下载目录", text: $draft.defaultDownloadDir)
+                    TextField("例如 /Users/you/Downloads", text: $draft.defaultDownloadDir)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
-                        .frame(width: 176)
+                        .frame(minWidth: 176, maxWidth: .infinity)
+                        .help(draft.defaultDownloadDir)
+                        .accessibilityLabel("下载目录")
                     Button("浏览…") { chooseDirectory() }
                         .secondaryActionStyle(color: accentFill)
                 }
@@ -233,7 +255,7 @@ struct SettingsView: View {
                         .frame(width: 72)
                     Text("MB/s")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppTextColors.secondary(scheme))
                         .frame(width: 36, alignment: .leading)
                 }
             }
@@ -257,14 +279,18 @@ struct SettingsView: View {
             sectionCard("做种与网络") {
                 HStack(alignment: .top, spacing: 12) {
                     compactField("做种分享率", text: $seedRatioText, placeholder: "1.0")
+                        .disabled(!draft.btSeedEnabled)
                     compactField("做种时长（分钟）", text: $seedTimeText, placeholder: "0")
+                        .disabled(!draft.btSeedEnabled)
                     compactField("监听端口", text: $btPortText, placeholder: "51413")
+                        .disabled(!draft.btEnabled)
                 }
                 .padding(.vertical, 6)
             }
-            Text("BT 端口与做种参数修改后需重启应用生效。")
+            Text("BT 端口与做种参数修改后需重启应用生效；分享率/时长填 0 表示不限制。")
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTextColors.secondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 2)
         }
     }
@@ -273,12 +299,13 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTextColors.secondary(scheme))
                 .lineLimit(1)
             TextField(placeholder, text: text)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
                 .frame(maxWidth: .infinity)
+                .accessibilityLabel(title)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -288,20 +315,19 @@ struct SettingsView: View {
     private var extensionPage: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionCard("浏览器扩展") {
-                toggleRow("自动拦截浏览器下载", isOn: $draft.interceptBrowserDownloads)
+                toggleRow("自动接管浏览器下载", isOn: $draft.interceptBrowserDownloads)
                 cardDivider
-                settingRow("自动配对") {
+                settingRow("已配对扩展") {
                     Text(pairedExtensionCount == 0
                          ? "暂无已连接的扩展"
                          : "已连接 \(pairedExtensionCount) 个扩展")
                         .font(.system(size: 12))
                         .foregroundStyle(pairedExtensionCount == 0
-                                         ? Color.secondary
+                                         ? AppTextColors.secondary(scheme)
                                          : Color.primary.opacity(0.94))
                         .lineLimit(1)
-                    Button("解除配对") {
-                        state.host.pairing.revokeAll()
-                        pairedExtensionCount = state.host.pairing.count
+                    Button("全部解除配对…") {
+                        showUnpairConfirm = true
                     }
                     .secondaryActionStyle(color: accentFill)
                     .disabled(pairedExtensionCount == 0)
@@ -320,6 +346,7 @@ struct SettingsView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                        .help(draft.apiSecret)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     Button("复制密钥") {
                         state.copyToPasteboard(state.host.settings.currentSettings.apiSecret)
@@ -329,7 +356,7 @@ struct SettingsView: View {
             }
             Text("官方浏览器扩展安装后会自动发起连接，首次配对时客户端会弹出确认窗口，请点击「允许」；上方地址与密钥仅用于手动配对或其他客户端。")
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTextColors.secondary(scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 2)
         }
@@ -340,11 +367,19 @@ struct SettingsView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             if !errorText.isEmpty {
-                Text(errorText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(AppSemanticColors.danger(scheme))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .accessibilityHidden(true)
+                    Text(errorText)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(errorText)
+                }
+                .foregroundStyle(AppSemanticColors.danger(scheme))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("错误：\(errorText)")
             }
             Spacer(minLength: 8)
             Button("取消") { onClose() }
@@ -365,7 +400,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(scheme == .dark ? Color.primary.opacity(0.72) : Color.secondary)
+                .foregroundStyle(AppTextColors.secondary(scheme))
                 .padding(.leading, 2)
             VStack(spacing: 0) {
                 content()
@@ -408,15 +443,11 @@ struct SettingsView: View {
                 }
             }
             Spacer(minLength: 8)
-            if scheme == .light {
-                Toggle("", isOn: isOn)
-                    .labelsHidden()
-                    .toggleStyle(TranslucentSwitchToggleStyle(accent: accentFill))
-            } else {
-                Toggle("", isOn: isOn)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-            }
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(accentFill)
+                .accessibilityLabel(title)
         }
         .frame(minHeight: 32)
     }
@@ -429,6 +460,7 @@ struct SettingsView: View {
         var s = state.settings
         if s.themeColorId.isEmpty { s.themeColorId = "system" }
         draft = s
+        loadedIntercept = s.interceptBrowserDownloads
         limitText = Format.mbText(fromBytes: s.globalSpeedLimit)
         seedRatioText = String(format: "%g", s.seedRatio)
         seedTimeText = String(format: "%g", s.seedTimeMinutes)
@@ -467,6 +499,10 @@ struct SettingsView: View {
             return
         }
         var finalDraft = draft
+        // 扩展可能在我们打开设置期间改过接管开关：用户没动这一项时保留外部最新值
+        if draft.interceptBrowserDownloads == loadedIntercept {
+            finalDraft.interceptBrowserDownloads = state.settings.interceptBrowserDownloads
+        }
         finalDraft.globalSpeedLimit = limit
         finalDraft.seedRatio = ratio
         finalDraft.seedTimeMinutes = seedMinutes
@@ -480,63 +516,13 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - 浅色模式半透明开关
-
-/// 浅色模式开关：半透明主题色轨道 + 细白描边 + 白色滑块。
-private struct TranslucentSwitchToggleStyle: ToggleStyle {
-    var accent: Color
-    @Environment(\.isEnabled) private var isEnabled
-
-    private let trackSize = CGSize(width: 54, height: 22)
-    private let knobSize = CGSize(width: 32, height: 19)
-    private let inset: CGFloat = 1.5
-
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(trackFill(isOn: configuration.isOn))
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(strokeColor(isOn: configuration.isOn), lineWidth: 0.8)
-                    }
-                Capsule()
-                    .fill(Color.white.opacity(isEnabled ? 1.0 : 0.72))
-                    .frame(width: knobSize.width, height: knobSize.height)
-                    .shadow(color: Color.black.opacity(0.12), radius: 1.2, x: 0, y: 0.8)
-                    .offset(x: configuration.isOn ? trackSize.width - knobSize.width - inset : inset)
-            }
-            .frame(width: trackSize.width, height: trackSize.height)
-            .contentShape(Capsule())
-            .animation(.spring(response: 0.26, dampingFraction: 0.82), value: configuration.isOn)
-        }
-        .buttonStyle(.plain)
-        .opacity(isEnabled ? 1.0 : 0.6)
-    }
-
-    private func trackFill(isOn: Bool) -> Color {
-        if isOn {
-            return accent.opacity(0.8334803427419355)
-        }
-        return Color.primary.opacity(0.14)
-    }
-
-    private func strokeColor(isOn: Bool) -> Color {
-        if isOn {
-            return Color.white.opacity(0.28)
-        }
-        return Color.primary.opacity(0.08)
-    }
-}
-
 // MARK: - 等宽外观分段控件
 
 /// 三段等宽的外观选择控件，切换时整体尺寸不变。
 private struct AppearanceSegmentedControl: View {
     @Binding var selection: ThemeMode
     let accent: Color
+    let onAccent: Color
     @Environment(\.colorScheme) private var scheme
 
     private static let options: [(mode: ThemeMode, title: String)] = [
@@ -549,13 +535,14 @@ private struct AppearanceSegmentedControl: View {
                 AppearanceSegmentButton(
                     title: option.title,
                     selected: selection == option.mode,
-                    accent: accent
+                    accent: accent,
+                    onAccent: onAccent
                 ) {
                     selection = option.mode
                 }
             }
         }
-        .frame(width: 186, height: 24)
+        .frame(width: 204, height: 26)
         .background(
             Capsule()
                 .fill(Color.primary.opacity(scheme == .dark ? 0.11 : 0.07))
@@ -568,6 +555,7 @@ private struct AppearanceSegmentButton: View {
     let title: String
     let selected: Bool
     let accent: Color
+    let onAccent: Color
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -576,9 +564,10 @@ private struct AppearanceSegmentButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? Color.white : Color.primary.opacity(scheme == .dark ? 0.92 : 0.78))
+                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? onAccent : Color.primary.opacity(scheme == .dark ? 0.92 : 0.78))
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
                     Capsule()
@@ -590,5 +579,7 @@ private struct AppearanceSegmentButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

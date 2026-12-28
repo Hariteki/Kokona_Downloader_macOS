@@ -4,6 +4,7 @@ import KokonaCore
 struct ProgressBar: View {
     var progress: Double
     var tint: Color
+    var height: CGFloat = 6
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -20,7 +21,7 @@ struct ProgressBar: View {
                     .shadow(color: tint.opacity(0.35), radius: 3, x: 0, y: 1)
             }
         }
-        .frame(height: 6)
+        .frame(height: height)
     }
 }
 
@@ -30,6 +31,7 @@ struct TaskRowView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.colorScheme) private var scheme
     @State private var hovering = false
+    @State private var showRemoveConfirm = false
 
     private var accent: Color { AppThemes.accentColor(id: state.settings.themeColorId, scheme: scheme) }
 
@@ -49,27 +51,22 @@ struct TaskRowView: View {
         }
     }
 
-    /// 浅色模式状态图标的半透明深色底。
+    /// 浅色模式状态图标：深色实底 + 白色字形，保证 ≥4.5:1。
     private var stateFill: Color {
         switch task.state {
-        case .active: return accent.opacity(0.6738449260752689)
-        case .waiting, .paused: return Color(hex: "FF8200").opacity(0.7625268817204301)
-        case .completed: return Color(hex: "00D975")
-        case .failed: return Color(hex: "FF2024").opacity(0.78)
-        case .seeding: return Color(hex: "00AFFF").opacity(0.78)
-        case .removed: return Color(hex: "37404C").opacity(0.78)
+        case .active: return accent
+        case .waiting, .paused: return Color(hex: "B45309")
+        case .completed: return Color(hex: "0B7A4B")
+        case .failed: return Color(hex: "C62828")
+        case .seeding: return Color(hex: "0B63B5")
+        case .removed: return Color(hex: "5A6472")
         }
     }
 
-    private var stateOnFill: Color {
-        switch task.state {
-        case .active: return .white
-        case .waiting, .paused: return Color(hex: "FFE9CE")
-        case .completed: return Color(hex: "D6FBE6")
-        case .failed: return Color(hex: "FFE8E8")
-        case .seeding: return Color(hex: "E4EEFF")
-        case .removed: return Color(hex: "EEF1F6")
-        }
+    private var stateOnFill: Color { .white }
+
+    private var displayName: String {
+        task.name.isEmpty ? (task.urls.first ?? task.gid) : task.name
     }
 
     private var progressTint: Color {
@@ -135,17 +132,27 @@ struct TaskRowView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             stateIconView
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(task.name.isEmpty ? (task.urls.first ?? task.gid) : task.name)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(displayName)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(scheme == .dark ? Color.primary : Color.black)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(displayName)
                     Spacer(minLength: 8)
+                    if task.isBt && (task.state == .active || task.state == .waiting || task.state == .seeding) {
+                        Text("种子 \(task.numSeeders) · 节点 \(task.connections)")
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(metaColor)
+                            .fixedSize()
+                    }
                     Text(Format.percent(task.displayProgress))
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(scheme == .dark ? Color.primary : Color.black)
                 }
 
@@ -166,7 +173,7 @@ struct TaskRowView: View {
                         .foregroundStyle(metaColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(width: 224, alignment: .leading)
+                        .frame(width: 240, alignment: .leading)
                     } else {
                         HStack(spacing: 2) {
                             Text(Format.bytes(task.completedLength))
@@ -186,50 +193,44 @@ struct TaskRowView: View {
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(accent)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(width: task.isBt ? 64 : 84, alignment: .leading)
+                                .minimumScaleFactor(0.85)
+                                .frame(width: 82, alignment: .leading)
                         }
+                        if task.downloadSpeed > 0, task.eta != nil {
+                            Text("剩余 \(Format.eta(task.eta))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(metaColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(width: 96, alignment: .leading)
+                        }
+                    }
+                    if (task.state == .active || task.state == .seeding) && !isVerifyingActive {
                         if task.uploadSpeed > 0 {
                             Text("↑ \(Format.speed(task.uploadSpeed))")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(metaColor)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(width: task.isBt ? 64 : 84, alignment: .leading)
-                        }
-                        if task.downloadSpeed > 0 {
-                            Text("剩余 \(Format.eta(task.eta))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(metaColor)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(width: task.isBt ? 72 : 84, alignment: .leading)
+                                .minimumScaleFactor(0.85)
+                                .frame(width: 82, alignment: .leading)
                         }
                     }
-                    if (task.state == .active || task.state == .waiting || task.state == .seeding) && !isVerifyingActive {
-                        if task.isBt {
-                            Text("种子 \(task.numSeeders) · 节点 \(task.connections)")
+                    if (task.state == .active || task.state == .waiting || task.state == .seeding) && !isVerifyingActive && !task.isBt {
+                        let conns = task.connections > 0 ? task.connections : task.split
+                        if conns > 0 {
+                            Text("\(conns) 连接")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(metaColor)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .frame(width: 58, alignment: .leading)
-                        } else {
-                            let conns = task.connections > 0 ? task.connections : task.split
-                            if conns > 0 {
-                                Text("\(conns) 连接")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(metaColor)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(width: 48, alignment: .leading)
-                            }
+                                .minimumScaleFactor(0.85)
+                                .frame(width: 48, alignment: .leading)
                         }
                     }
                     if task.state == .waiting {
                         Text("排队等待空闲槽位")
                             .font(.system(size: 11))
                             .foregroundStyle(stateColor)
+                            .lineLimit(1)
                     }
                     if task.state == .paused {
                         Text("断点已保留")
@@ -242,6 +243,8 @@ struct TaskRowView: View {
                             .foregroundStyle(AppSemanticColors.danger(scheme))
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .help(msg)
+                            .accessibilityLabel("失败原因：\(msg)")
                     }
                 }
                 // 元信息保持单行：超长时轻微缩放，不换行也不裁切
@@ -249,51 +252,62 @@ struct TaskRowView: View {
                 .minimumScaleFactor(0.82)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 if isPausable {
                     Button {
                         Task { await state.pause(task) }
                     } label: {
                         Image(systemName: "pause.fill")
                     }
-                    .glassIconButtonStyle(size: 29)
+                    .glassIconButtonStyle(size: 30)
                     .help("暂停")
+                    .accessibilityLabel("暂停任务")
                 } else if task.state == .paused {
                     Button {
                         Task { await state.resume(task) }
                     } label: {
                         Image(systemName: "play.fill")
                     }
-                    .glassIconButtonStyle(size: 29)
+                    .glassIconButtonStyle(size: 30)
                     .help("继续")
+                    .accessibilityLabel("继续任务")
                 }
                 Button {
                     state.revealInFinder(task)
                 } label: {
                     Image(systemName: "folder")
                 }
-                .glassIconButtonStyle(size: 29)
+                .glassIconButtonStyle(size: 30)
                 .help("在 Finder 中显示")
+                .accessibilityLabel("在 Finder 中显示")
                 Button {
-                    Task { await state.remove(task) }
+                    showRemoveConfirm = true
                 } label: {
                     Image(systemName: "trash")
                 }
-                .glassIconButtonStyle(tint: scheme == .dark ? AppSemanticColors.danger(scheme) : Color(hex: "FF2628"),
-                                      size: 29)
-                .help("删除任务")
+                .glassIconButtonStyle(tint: AppSemanticColors.danger(scheme), size: 30)
+                .help("移除任务（保留已下载文件）")
+                .accessibilityLabel("移除任务")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .cardStyle(radius: 14, emphasized: isSelected, accent: accent, showShadow: false)
+        .cardStyle(radius: 14, emphasized: isSelected, accent: accent, showShadow: scheme == .light)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(hovering && scheme == .dark ? 0.05 : 0))
+                .fill(Color.primary.opacity(hovering ? (scheme == .dark ? 0.05 : 0.035) : 0))
                 .allowsHitTesting(false)
         )
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.16), value: isSelected)
         .animation(.easeOut(duration: 0.16), value: hovering)
+        .confirmationDialog("移除任务？", isPresented: $showRemoveConfirm, titleVisibility: .visible) {
+            Button("移除任务", role: .destructive) {
+                Task { await state.remove(task) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将停止该任务并移除任务记录，已下载的文件会保留。")
+        }
     }
 }

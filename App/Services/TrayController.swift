@@ -30,7 +30,7 @@ final class TrayController: NSObject, NSMenuDelegate {
         showItem.target = self
         menu.addItem(showItem)
 
-        let newItem = NSMenuItem(title: "新建下载…", action: #selector(onNewDownload), keyEquivalent: "")
+        let newItem = NSMenuItem(title: "新建下载…", action: #selector(onNewDownload), keyEquivalent: "n")
         newItem.target = self
         menu.addItem(newItem)
 
@@ -79,7 +79,13 @@ final class TrayController: NSObject, NSMenuDelegate {
             statusItem.button?.image = TrayController.makeIcon(progress: rounded)
             statusItem.button?.image?.isTemplate = true
         }
-        statusItem.button?.toolTip = running ? "海兔下载器 · 总进度 \(Format.percent(progress))" : "海兔下载器 · 引擎未启动"
+        if !running {
+            statusItem.button?.toolTip = "海兔下载器 · 引擎未启动"
+        } else if activeCount == 0 {
+            statusItem.button?.toolTip = "海兔下载器 · 无进行中任务"
+        } else {
+            statusItem.button?.toolTip = "海兔下载器 · 总进度 \(Format.percent(progress))"
+        }
     }
 
     /// 18x18 模板图标：进度环 + 向下箭头。

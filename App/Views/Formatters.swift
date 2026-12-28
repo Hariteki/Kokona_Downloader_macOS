@@ -27,6 +27,9 @@ enum Format {
         if total < 3600 {
             return String(format: "%d 分 %02d 秒", total / 60, total % 60)
         }
+        if total >= 86400 {
+            return String(format: "%d 天 %d 小时", total / 86400, (total % 86400) / 3600)
+        }
         return String(format: "%d 小时 %02d 分", total / 3600, (total % 3600) / 60)
     }
 

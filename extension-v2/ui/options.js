@@ -41,19 +41,30 @@ async function load() {
 }
 
 saveBtn.addEventListener('click', async () => {
-  saveBtn.disabled = true;
   setHint('', '');
-  const patch = {
-    host: hostInput.value.trim() || '127.0.0.1',
-    port: parseInt(portInput.value, 10) || 16800,
-    autoCapture: autoCaptureInput.checked,
-    forceAttachment: forceAttachmentInput.checked,
-  };
-  const r = await chrome.runtime.sendMessage({ type: 'save-settings', patch });
-  const ok = r && r.status && r.status.online && r.status.keyValid;
-  setHint(ok ? '已保存，连接正常' : '已保存，未连接客户端', ok ? 'ok' : 'warn');
-  saveBtn.disabled = false;
-  await load().catch(() => { });
+  const port = parseInt(portInput.value, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    setHint('端口需在 1–65535 之间', 'err');
+    portInput.focus();
+    return;
+  }
+  saveBtn.disabled = true;
+  try {
+    const patch = {
+      host: hostInput.value.trim() || '127.0.0.1',
+      port,
+      autoCapture: autoCaptureInput.checked,
+      forceAttachment: forceAttachmentInput.checked,
+    };
+    const r = await chrome.runtime.sendMessage({ type: 'save-settings', patch });
+    const ok = r && r.status && r.status.online && r.status.keyValid;
+    setHint(ok ? '已保存，连接正常' : '已保存，未连接客户端', ok ? 'ok' : 'warn');
+    await load().catch(() => { });
+  } catch {
+    setHint('保存失败，请重试', 'err');
+  } finally {
+    saveBtn.disabled = false;
+  }
 });
 
 /** 读剪贴板里的密钥并去掉空白（复制时常带换行空格）；读不到返回 null，与空剪贴板区分。 */
@@ -70,45 +81,46 @@ pasteBtn.addEventListener('click', async () => {
   pasteBtn.disabled = true;
   setHint('', '');
   setState('正在读取剪贴板…', '');
-  const secret = await readClipboardSecret();
+  try {
+    const secret = await readClipboardSecret();
 
-  if (secret === null) {
-    setState('无法读取剪贴板', 'err');
-    pasteBtn.disabled = false;
-    return;
-  }
-  if (!secret) {
-    setState('剪贴板为空', 'err');
-    pasteBtn.disabled = false;
-    return;
-  }
+    if (secret === null) {
+      setState('无法读取剪贴板', 'err');
+      return;
+    }
+    if (!secret) {
+      setState('剪贴板为空', 'err');
+      return;
+    }
 
-  // 地址、端口和密钥一起提交，避免用旧地址验证新密钥
-  const conn = {
-    host: hostInput.value.trim() || '127.0.0.1',
-    port: parseInt(portInput.value, 10) || 16800,
-    secret,
-  };
-  // 先验证再保存，错的密钥不该被当成已配对
-  const test = await chrome.runtime.sendMessage({ type: 'test-connection', settings: conn });
-  if (test && test.ok) {
-    await chrome.runtime.sendMessage({ type: 'save-settings', patch: conn });
-    setHint('已保存，连接正常', 'ok');
-  } else if (test && test.code === 'unauthorized') {
-    setState('密钥无效', 'err');
-    pasteBtn.disabled = false;
-    return;
-  } else if (test && test.code === 'offline') {
-    await chrome.runtime.sendMessage({ type: 'save-settings', patch: conn });
-    setHint('已保存，客户端未运行', 'warn');
-  } else {
+    // 地址、端口和密钥一起提交，避免用旧地址验证新密钥
+    const conn = {
+      host: hostInput.value.trim() || '127.0.0.1',
+      port: parseInt(portInput.value, 10) || 16800,
+      secret,
+    };
+    // 先验证再保存，错的密钥不该被当成已配对
+    const test = await chrome.runtime.sendMessage({ type: 'test-connection', settings: conn });
+    if (test && test.ok) {
+      await chrome.runtime.sendMessage({ type: 'save-settings', patch: conn });
+      setHint('已保存，连接正常', 'ok');
+    } else if (test && test.code === 'unauthorized') {
+      setState('密钥无效', 'err');
+      return;
+    } else if (test && test.code === 'offline') {
+      await chrome.runtime.sendMessage({ type: 'save-settings', patch: conn });
+      setHint('已保存，客户端未运行', 'warn');
+    } else {
+      setState('连接失败', 'err');
+      return;
+    }
+
+    await load().catch(() => { });
+  } catch {
     setState('连接失败', 'err');
+  } finally {
     pasteBtn.disabled = false;
-    return;
   }
-
-  await load().catch(() => { });
-  pasteBtn.disabled = false;
 });
 
 load().catch(() => setHint('读取设置失败', 'err'));
