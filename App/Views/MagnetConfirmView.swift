@@ -49,9 +49,7 @@ struct MagnetConfirmView: View {
                 Text("保存目录")
                     .font(.system(size: 12, weight: .semibold))
                 HStack(spacing: 8) {
-                    TextField("留空使用默认下载目录", text: $directory)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5))
+                    AppTextField("留空使用默认下载目录", text: $directory, accent: accentFill)
                         .help(directory)
                         .accessibilityLabel("保存目录")
                     Button("浏览…") { chooseDirectory() }

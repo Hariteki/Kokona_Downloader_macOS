@@ -219,9 +219,8 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             sectionCard("保存位置") {
                 settingRow("下载目录") {
-                    TextField("例如 /Users/you/Downloads", text: $draft.defaultDownloadDir)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12))
+                    AppTextField("例如 /Users/you/Downloads", text: $draft.defaultDownloadDir,
+                                 font: .system(size: 12), accent: accentFill)
                         .frame(minWidth: 176, maxWidth: .infinity)
                         .help(draft.defaultDownloadDir)
                         .accessibilityLabel("下载目录")
@@ -249,9 +248,8 @@ struct SettingsView: View {
                 }
                 cardDivider
                 settingRow("全局限速") {
-                    TextField("不限速", text: $limitText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
+                    AppTextField("不限速", text: $limitText,
+                                 font: .system(size: 12, design: .monospaced), accent: accentFill)
                         .frame(width: 72)
                     Text("MB/s")
                         .font(.system(size: 12))
@@ -301,9 +299,8 @@ struct SettingsView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(AppTextColors.secondary(scheme))
                 .lineLimit(1)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
+            AppTextField(placeholder, text: text,
+                         font: .system(size: 12, design: .monospaced), accent: accentFill)
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel(title)
         }

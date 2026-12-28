@@ -94,6 +94,48 @@ enum AppTextColors {
     }
 }
 
+/// 半透明输入框：替代系统不透明的黑色圆角输入框，背景透出卡片底色，聚焦时显示主题色描边。
+struct AppTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var font: Font = .system(size: 12.5)
+    var accent: Color = .accentColor
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var focused: Bool
+
+    init(_ placeholder: String, text: Binding<String>, font: Font = .system(size: 12.5), accent: Color = .accentColor) {
+        self.placeholder = placeholder
+        self._text = text
+        self.font = font
+        self.accent = accent
+    }
+
+    private var borderColor: Color {
+        if focused { return accent.opacity(0.85) }
+        return scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(font)
+            .focused($focused)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: focused ? 1.5 : 1)
+            )
+            .opacity(isEnabled ? 1.0 : 0.55)
+            .animation(.easeOut(duration: 0.12), value: focused)
+    }
+}
+
 extension Color {
     init(hex: String) {
         var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -75,9 +75,7 @@ struct NewDownloadView: View {
                 Text("保存目录")
                     .font(.system(size: 12, weight: .semibold))
                 HStack(spacing: 8) {
-                    TextField("留空使用默认下载目录", text: $directory)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5))
+                    AppTextField("留空使用默认下载目录", text: $directory, accent: accentFill)
                         .disabled(submitting)
                         .help(directory)
                         .accessibilityLabel("保存目录")
@@ -102,9 +100,8 @@ struct NewDownloadView: View {
                     Text("单任务限速")
                         .font(.system(size: 12, weight: .semibold))
                     HStack(spacing: 6) {
-                        TextField("不限速", text: $speedText)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12.5, design: .monospaced))
+                        AppTextField("不限速", text: $speedText,
+                                     font: .system(size: 12.5, design: .monospaced), accent: accentFill)
                             .frame(width: 84)
                             .disabled(submitting)
                             .accessibilityLabel("单任务限速（MB/s）")
