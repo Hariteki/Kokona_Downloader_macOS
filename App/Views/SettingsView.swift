@@ -329,7 +329,7 @@ struct SettingsView: View {
                     Button("全部解除配对…") {
                         showUnpairConfirm = true
                     }
-                    .secondaryActionStyle(color: accentFill)
+                    .compactCapsuleButtonStyle(color: accentFill)
                     .disabled(pairedExtensionCount == 0)
                 }
             }
@@ -351,7 +351,7 @@ struct SettingsView: View {
                     Button("复制密钥") {
                         state.copyToPasteboard(state.host.settings.currentSettings.apiSecret)
                     }
-                    .secondaryActionStyle(color: accentFill)
+                    .compactCapsuleButtonStyle(color: accentFill)
                 }
             }
             Text("官方浏览器扩展安装后会自动发起连接，首次配对时客户端会弹出确认窗口，请点击「允许」；上方地址与密钥仅用于手动配对或其他客户端。")

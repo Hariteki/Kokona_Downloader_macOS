@@ -275,12 +275,18 @@ extension View {
         modifier(GlassRoundedModifier(radius: radius, tint: tint, interactive: interactive, fallbackFill: fallbackFill))
     }
 
-    func primaryActionStyle(color: Color) -> some View {
-        modifier(PrimaryActionButtonModifier(color: color))
+    /// 主操作按钮（实心主题色胶囊）；foreground 传 nil 时自动挑选对比度更高的黑/白墨色。
+    func primaryActionStyle(color: Color, foreground: Color? = nil) -> some View {
+        modifier(PrimaryActionButtonModifier(color: color, foregroundOverride: foreground))
     }
 
     func secondaryActionStyle(color: Color? = nil) -> some View {
         modifier(SecondaryActionButtonModifier(color: color))
+    }
+
+    /// 常规胶囊小按钮：扁平着色底 + 描边，不使用液态玻璃材质（用于设置页行内操作）。
+    func compactCapsuleButtonStyle(color: Color) -> some View {
+        self.buttonStyle(CompactCapsuleButtonStyle(color: color))
     }
 
     func glassIconButtonStyle(tint: Color? = nil, size: CGFloat = 30) -> some View {
@@ -395,9 +401,11 @@ private struct PrimaryActionButtonStyle: ButtonStyle {
 
 private struct PrimaryActionButtonModifier: ViewModifier {
     let color: Color
+    var foregroundOverride: Color? = nil
     @Environment(\.colorScheme) private var scheme
 
     private var ink: Color {
+        if let foregroundOverride { return foregroundOverride }
         guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return .white }
         func channel(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
         let lum = 0.2126 * channel(ns.redComponent) + 0.7152 * channel(ns.greenComponent) + 0.0722 * channel(ns.blueComponent)
@@ -409,6 +417,33 @@ private struct PrimaryActionButtonModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         content.buttonStyle(PrimaryActionButtonStyle(fill: color, foreground: ink))
+    }
+}
+
+/// 常规胶囊小按钮：扁平着色底 + 细描边，不使用液态玻璃材质。
+struct CompactCapsuleButtonStyle: ButtonStyle {
+    let color: Color
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let foreground = brightenedGlassForeground(color, scheme: scheme, amount: 0.42)
+        return configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(color.opacity(configuration.isPressed ? 0.26 : 0.14))
+            )
+            .overlay(
+                Capsule().strokeBorder(color.opacity(0.30), lineWidth: 1)
+            )
+            .opacity(isEnabled ? 1.0 : (scheme == .dark ? 0.45 : 0.40))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
+            .contentShape(Capsule())
     }
 }
 
