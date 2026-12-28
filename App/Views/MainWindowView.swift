@@ -73,7 +73,7 @@ struct MainWindowView: View {
             } label: {
                 Label("新建下载", systemImage: "plus")
             }
-            .primaryActionStyle(color: accentFill, foreground: .white)
+            .primaryActionStyle(color: accentFill)
             .help("新建下载（⌘N）")
 
             Button {

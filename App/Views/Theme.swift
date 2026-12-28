@@ -60,27 +60,9 @@ enum AppThemes {
         return Color(hex: def.accentHex)
     }
 
-    /// 放在主题色实底上的文字颜色：取黑/白里对比度更高的一个。
+    /// 放在主题色实底/填充上的文字颜色：统一用白色。
     static func onAccentColor(id: String?, scheme: ColorScheme) -> Color {
-        let def = find(id)
-        let hex = scheme == .dark ? def.accentHex : def.lightFillHex
-        if def.id == "system" { return .white }
-        guard let rgb = rgbComponents(hex) else { return .white }
-        let lum = relativeLuminance(rgb)
-        let onWhite = 1.05 / (lum + 0.05)
-        let onBlack = (lum + 0.05) / 0.05
-        return onBlack > onWhite ? Color.black.opacity(0.88) : .white
-    }
-
-    private static func rgbComponents(_ hex: String) -> (Double, Double, Double)? {
-        var value: UInt64 = 0
-        guard Scanner(string: hex).scanHexInt64(&value), hex.count == 6 else { return nil }
-        return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
-    }
-
-    private static func relativeLuminance(_ rgb: (Double, Double, Double)) -> Double {
-        func channel(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-        return 0.2126 * channel(rgb.0) + 0.7152 * channel(rgb.1) + 0.0722 * channel(rgb.2)
+        .white
     }
 }
 
@@ -275,9 +257,9 @@ extension View {
         modifier(GlassRoundedModifier(radius: radius, tint: tint, interactive: interactive, fallbackFill: fallbackFill))
     }
 
-    /// 主操作按钮（实心主题色胶囊）；foreground 传 nil 时自动挑选对比度更高的黑/白墨色。
-    func primaryActionStyle(color: Color, foreground: Color? = nil) -> some View {
-        modifier(PrimaryActionButtonModifier(color: color, foregroundOverride: foreground))
+    /// 主操作按钮（实心主题色胶囊 + 白色文字）。
+    func primaryActionStyle(color: Color) -> some View {
+        modifier(PrimaryActionButtonModifier(color: color))
     }
 
     func secondaryActionStyle(color: Color? = nil) -> some View {
@@ -374,10 +356,10 @@ private struct GlassTintedCapsuleButtonStyle: ButtonStyle {
     }
 }
 
-/// 主操作按钮：实心主题色胶囊 + 自动对比的墨色文字，和次按钮一眼可分。
+/// 主操作按钮：实心主题色胶囊 + 白色文字，和次按钮一眼可分。
 private struct PrimaryActionButtonStyle: ButtonStyle {
     let fill: Color
-    let foreground: Color
+    let foreground: Color = .white
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var scheme
 
@@ -401,22 +383,9 @@ private struct PrimaryActionButtonStyle: ButtonStyle {
 
 private struct PrimaryActionButtonModifier: ViewModifier {
     let color: Color
-    var foregroundOverride: Color? = nil
-    @Environment(\.colorScheme) private var scheme
 
-    private var ink: Color {
-        if let foregroundOverride { return foregroundOverride }
-        guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return .white }
-        func channel(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-        let lum = 0.2126 * channel(ns.redComponent) + 0.7152 * channel(ns.greenComponent) + 0.0722 * channel(ns.blueComponent)
-        let onWhite = 1.05 / (lum + 0.05)
-        let onBlack = (lum + 0.05) / 0.05
-        return onBlack > onWhite ? Color.black.opacity(0.88) : .white
-    }
-
-    @ViewBuilder
     func body(content: Content) -> some View {
-        content.buttonStyle(PrimaryActionButtonStyle(fill: color, foreground: ink))
+        content.buttonStyle(PrimaryActionButtonStyle(fill: color))
     }
 }
 
