@@ -254,7 +254,8 @@ public final class SegmentTaskManager: @unchecked Sendable {
         info.taskNumber = taskNumber
         info.name = req.fileName ?? SegmentHttpDownloader.guessName(url)
         info.dir = req.directory ?? defaultDirOverride ?? defaultDir
-        info.urls = req.urls
+        // 对外的任务信息（界面、接口、历史）只放脱敏地址；带账号密码的原始地址仅留在 Entry.req 里供本次下载使用
+        info.urls = req.urls.map { URLUserInfo.strippingCredentials($0) }
         info.referer = req.referer
         info.state = .waiting
         info.addedAt = Date()
@@ -591,6 +592,12 @@ public final class SegmentTaskManager: @unchecked Sendable {
         return tasks[gid]?.req
     }
 
+    /// 任务创建时传入的原始地址（可能带账号密码），只用于同一次运行里的继续/重下；重启后不再保留。
+    func originalURLs(for gid: String) -> [String]? {
+        lock.lock(); defer { lock.unlock() }
+        return tasks[gid]?.req.urls
+    }
+
     private func settleRunner(_ e: Entry) async {
         e.cts?.cancel()
         guard let r = e.getRunner() else { return }
@@ -729,6 +736,8 @@ public final class SegmentTaskManager: @unchecked Sendable {
             }
 
             let st = hasPart ? SegmentHttpDownloader.tryLoadState(part + ".state.json") : nil
+            // 旧版本的断点状态文件可能还存着带账号密码的地址：恢复时就地脱敏
+            if hasPart { SegmentHttpDownloader.scrubCredentialsInStateFile(part + ".state.json") }
             let total = st?.totalLength ?? 0
             let completed = st?.segments.reduce(0) { $0 + min($1.written, max(0, $1.end - $1.start)) } ?? 0
 
@@ -739,7 +748,9 @@ public final class SegmentTaskManager: @unchecked Sendable {
             info.taskNumber = m.taskNumber
             info.name = tempName ? SegmentHttpDownloader.guessName(m.urls.first ?? "") : m.name
             info.dir = dir
-            info.urls = m.urls
+            // 旧任务记录里可能残留带账号密码的地址，恢复时一律脱敏（重启后不再保留凭据）
+            let restoredURLs = m.urls.map { URLUserInfo.strippingCredentials($0) }
+            info.urls = restoredURLs
             info.referer = m.referer
             info.state = .paused
             info.addedAt = m.addedAt
@@ -750,7 +761,7 @@ public final class SegmentTaskManager: @unchecked Sendable {
             info.completedLength = completed
             info.speedLimit = max(0, m.speedLimit ?? 0)
 
-            var req = NewTaskRequest(urls: m.urls, directory: dir, fileName: tempName ? nil : m.name)
+            var req = NewTaskRequest(urls: restoredURLs, directory: dir, fileName: tempName ? nil : m.name)
             req.referer = m.referer
             req.headers = m.headers
             req.connections = restoredConnections

@@ -204,6 +204,14 @@ public enum HttpProbe {
         return v.lowercased().contains("bytes")
     }
 
+    /// 响应正文是否为未压缩的原始内容。我们只按偏移写盘，任何压缩编码（gzip/deflate/br 等）都会让
+    /// Content-Length 与系统解压后的字节数对不上，必须拒绝而不是写入可能截断的文件。
+    public static func isIdentityEncoded(_ headers: [String: String]) -> Bool {
+        guard let raw = headers["content-encoding"] else { return true }
+        let codings = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        return codings.allSatisfy { $0 == "identity" }
+    }
+
     public static func probeHeaders(_ request: URLRequest, timeoutSeconds: TimeInterval = 20) async throws -> ProbeResult {
         try await probeHeaders(request, timeoutSeconds: timeoutSeconds, ct: nil)
     }

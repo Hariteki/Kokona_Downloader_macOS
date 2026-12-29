@@ -45,6 +45,8 @@ public final class DownloadEngine: @unchecked Sendable {
     private var aria2RestartInFlight = false
     private var btHashIndex: [String: (gid: String, name: String)] = [:]
     private var pendingMagnetAdds: [String: (magnet: String, taskNumber: Int64, addedAt: Date)] = [:]
+    /// 本次运行内 aria2 任务创建时的原始地址（可能带账号密码），只用于同一次运行的重新下载；重启/清空/删除即失效。
+    private var aria2OriginalURLs: [String: [String]] = [:]
     private var magnetMetaSince: [String: Date] = [:]
     private var aria2MetaGids: Set<String> = []
 
@@ -941,6 +943,7 @@ public final class DownloadEngine: @unchecked Sendable {
         let number = nextTaskNumber()
         let gid = try await addUriWithGuard(r, ct: ct)
         log?("addUri 成功 gid=\(gid) 编号=\(number)")
+        rememberOriginalURLs(r.urls, for: gid)
         markNewTask(gid)
         tombstones?.unmark(r.urls, r.directory ?? currentDefaultDir())
         store?.addMeta(gid, meta: TaskMeta(gid: gid, taskNumber: number,
@@ -951,7 +954,8 @@ public final class DownloadEngine: @unchecked Sendable {
         let status = (try? await aria2Client.tellStatus(gid, ct: ct)) ?? nil
         if let status, let info = toTaskInfo(status, gid: gid, number: number) { return info }
         var fallback = DownloadTaskInfo()
-        fallback.gid = gid; fallback.taskNumber = number; fallback.name = r.fileName ?? r.urls.first ?? ""
+        fallback.gid = gid; fallback.taskNumber = number
+        fallback.name = r.fileName ?? r.urls.first.map { URLUserInfo.strippingCredentials($0) } ?? ""
         return fallback
     }
 
@@ -1085,7 +1089,8 @@ public final class DownloadEngine: @unchecked Sendable {
         if SegmentTaskManager.isSegmentGid(gid) {
             guard seg.contains(gid) else { throw KokonaError.io("任务 \(gid) 不存在") }
             let info = seg.get(gid)
-            let urls = info?.urls ?? []
+            // 同一次运行里继续任务沿用创建时的原始地址（可能带账号密码）；重启后只剩脱敏地址（不保存登录状态）
+            let urls = seg.originalURLs(for: gid) ?? info?.urls ?? []
             // 旧任务可能把临时端点名固化成了任务名，恢复时按临时名处理，交给下载器重新解析。
             let rawName = info?.name
             let fileName = rawName.flatMap { FileNameResolver.isTemporaryName($0, urls: urls) ? nil : $0 }
@@ -1241,10 +1246,17 @@ public final class DownloadEngine: @unchecked Sendable {
         if info.state == .active || info.state == .waiting || info.state == .seeding {
             throw KokonaError.io("任务尚未结束（下载中/排队/做种），无法重新下载；请等待完成或先移除该任务")
         }
-        guard !info.urls.isEmpty else { throw KokonaError.io("任务没有可用的下载链接") }
+        // 同一次运行里的任务仍可用带账号密码的原始地址重新下载；重启/清空后的任务和历史只剩脱敏地址
+        let urls: [String]
+        if SegmentTaskManager.isSegmentGid(gid) {
+            urls = seg.originalURLs(for: gid) ?? info.urls
+        } else {
+            urls = rememberedOriginalURLs(for: gid) ?? info.urls
+        }
+        guard !urls.isEmpty else { throw KokonaError.io("任务没有可用的下载链接") }
         let cleanedName = stripPartialSuffix(info.name)
-        let fileName = cleanedName.flatMap { FileNameResolver.isTemporaryName($0, urls: info.urls) ? nil : $0 }
-        let req = NewTaskRequest(urls: info.urls, directory: info.dir,
+        let fileName = cleanedName.flatMap { FileNameResolver.isTemporaryName($0, urls: urls) ? nil : $0 }
+        let req = NewTaskRequest(urls: urls, directory: info.dir,
                                  fileName: fileName,
                                  connections: info.split > 0 ? info.split : currentDefaultConnections(),
                                  speedLimit: info.speedLimit, referer: info.referer)
@@ -1263,8 +1275,12 @@ public final class DownloadEngine: @unchecked Sendable {
     public func findActiveDuplicates(_ urls: [String]) async -> [DownloadTaskInfo] {
         let all = await getAllTasks()
         let active = all.filter { $0.state == .active || $0.state == .waiting || $0.state == .paused || $0.state == .seeding }
+        // 任务信息里是脱敏地址、请求里可能带账号密码：比较时忽略账号密码，避免同一个地址漏判重复
+        let targets = urls.map { URLUserInfo.strippingCredentials($0).lowercased() }
         var out: [DownloadTaskInfo] = []
-        for t in active where t.urls.contains(where: { urls.contains($0) }) { out.append(t) }
+        for t in active where t.urls.contains(where: { taskURL in
+            targets.contains(URLUserInfo.strippingCredentials(taskURL).lowercased())
+        }) { out.append(t) }
         return out
     }
 
@@ -1603,7 +1619,8 @@ public final class DownloadEngine: @unchecked Sendable {
         if let dir = status["dir"] as? String, !dir.isEmpty { info.dir = dir }
         if let files = status["files"] as? [[String: Any]], let first = files.first,
            let uris = first["uris"] as? [[String: Any]] {
-            info.urls = uris.compactMap { $0["uri"] as? String }
+            // 任务信息会进界面、接口和历史记录：地址里的账号密码一律剥离（aria2 内部仍用原始地址下载）
+            info.urls = uris.compactMap { $0["uri"] as? String }.map { URLUserInfo.strippingCredentials($0) }
         }
         info.finishedAt = parseFinishedAt(status["completedTime"] as? String)
         if isMetaStage {
@@ -1723,12 +1740,25 @@ public final class DownloadEngine: @unchecked Sendable {
         historySuppressedUntil.removeValue(forKey: gid)
     }
 
+    private func rememberOriginalURLs(_ urls: [String], for gid: String) {
+        guard urls.contains(where: URLUserInfo.hasCredentials) else { return }
+        lock.lock()
+        aria2OriginalURLs[gid] = urls
+        lock.unlock()
+    }
+
+    private func rememberedOriginalURLs(for gid: String) -> [String]? {
+        lock.lock(); defer { lock.unlock() }
+        return aria2OriginalURLs[gid]
+    }
+
     private func forgetTask(_ gid: String) {
         lock.lock(); defer { lock.unlock() }
         history.removeValue(forKey: gid)
         lastStates.removeValue(forKey: gid)
         pendingMagnetAdds.removeValue(forKey: gid)
         magnetMetaSince.removeValue(forKey: gid)
+        aria2OriginalURLs.removeValue(forKey: gid)
     }
 
     private func forgetTasks(_ gids: Set<String>) {
@@ -1738,6 +1768,7 @@ public final class DownloadEngine: @unchecked Sendable {
             lastStates.removeValue(forKey: gid)
             pendingMagnetAdds.removeValue(forKey: gid)
             magnetMetaSince.removeValue(forKey: gid)
+            aria2OriginalURLs.removeValue(forKey: gid)
         }
     }
 
@@ -1747,6 +1778,7 @@ public final class DownloadEngine: @unchecked Sendable {
         btHashIndex.removeAll()
         pendingMagnetAdds.removeAll()
         magnetMetaSince.removeAll()
+        aria2OriginalURLs.removeAll()
     }
 
     private func historyKeys() -> Set<String> {

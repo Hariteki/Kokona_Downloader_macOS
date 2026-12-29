@@ -23,10 +23,20 @@ public final class TaskStore: @unchecked Sendable {
         return d
     }()
 
+    private var primaryRows: [TaskMeta] = []
+    private var recoveryRows: [TaskMeta] = []
+    private var primaryMissing = false
+    private var primaryDamaged = false
+    private var recoveryMissing = false
+    private var recoveryDamaged = false
+    private var primaryHadCredentials = false
+    private var recoveryHadCredentials = false
+
     public init(filePath: String) {
         self.filePath = filePath
         load()
         tightenFilePermissions()
+        migrateLegacyCredentialsIfNeeded()
     }
 
     /// 敏感请求头只从落盘副本剔除，内存里仍保留（续传/重试要用）；按第一个冒号切头名，防止 `Cookie : v` 绕过。
@@ -37,11 +47,22 @@ public final class TaskStore: @unchecked Sendable {
         return name == "cookie" || name == "authorization" || name == "proxy-authorization"
     }
 
+    /// 任务记录里的地址一律去掉账号密码（内存与落盘副本都不保留）；来源页地址同样处理。
+    private static func sanitizedURLs(_ meta: TaskMeta) -> TaskMeta {
+        var copy = meta
+        copy.urls = meta.urls.map { URLUserInfo.strippingCredentials($0) }
+        if let referer = meta.referer {
+            copy.referer = URLUserInfo.strippingCredentials(referer)
+        }
+        return copy
+    }
+
     private static func persistedMeta(_ m: TaskMeta) -> TaskMeta {
-        guard let headers = m.headers else { return m }
-        var copy = m
-        let kept = headers.filter { !isSensitiveHeaderLine($0) }
-        copy.headers = kept.isEmpty ? nil : kept
+        var copy = sanitizedURLs(m)
+        if let headers = m.headers {
+            let kept = headers.filter { !isSensitiveHeaderLine($0) }
+            copy.headers = kept.isEmpty ? nil : kept
+        }
         return copy
     }
 
@@ -70,22 +91,31 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
 
-    private static func readRows(_ path: String) -> (rows: [TaskMeta], missing: Bool, damaged: Bool) {
+    private static func readRows(_ path: String) -> (rows: [TaskMeta], missing: Bool, damaged: Bool, hadCredentials: Bool) {
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let list = try decoder.decode([Row].self, from: data)
             let rows = list.compactMap { $0.meta }.filter { !$0.gid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return (rows, false, rows.count != list.count)
+            let hadCredentials = rows.contains { $0.urls.contains(where: URLUserInfo.hasCredentials) }
+            return (rows.map { sanitizedURLs($0) }, false, rows.count != list.count, hadCredentials)
         } catch CocoaError.fileReadNoSuchFile {
-            return ([], true, false)
+            return ([], true, false, false)
         } catch {
-            return ([], false, true)
+            return ([], false, true, false)
         }
     }
 
     private func load() {
         let primary = Self.readRows(filePath)
         let recovery = Self.readRows(recoveryPath)
+        primaryRows = primary.rows
+        recoveryRows = recovery.rows
+        primaryMissing = primary.missing
+        primaryDamaged = primary.damaged
+        recoveryMissing = recovery.missing
+        recoveryDamaged = recovery.damaged
+        primaryHadCredentials = primary.hadCredentials
+        recoveryHadCredentials = recovery.hadCredentials
         loadIncomplete = primary.damaged || recovery.damaged
         canSweepOrphanParts = !loadIncomplete && !primary.missing
         // 主表仍有损坏时，以隔离期间的快照为准，避免恢复已删除的任务。
@@ -103,6 +133,30 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
 
+    /// 旧版本可能把带账号密码的地址写进任务表：启动时把“完整可读且含凭据”的那个文件就地脱敏重写。
+    /// 主表与 recovery 各自独立判断：一个文件损坏不阻止另一个完好文件的迁移，且绝不动损坏文件。
+    private func migrateLegacyCredentialsIfNeeded() {
+        guard !recoveryWriteBlocked else { return }
+        if !primaryDamaged && !primaryMissing && primaryHadCredentials {
+            Self.rewriteSanitized(primaryRows, to: filePath)
+        }
+        if (primaryDamaged || primaryMissing) && !recoveryDamaged && !recoveryMissing && recoveryHadCredentials {
+            Self.rewriteSanitized(recoveryRows, to: recoveryPath)
+        }
+    }
+
+    private static func rewriteSanitized(_ rows: [TaskMeta], to path: String) {
+        do {
+            let dir = (path as NSString).deletingLastPathComponent
+            if !dir.isEmpty { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+            let data = try encoder.encode(rows.map { sanitizedURLs($0) })
+            let tmp = path + ".tmp"
+            try data.write(to: URL(fileURLWithPath: tmp))
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp)
+            _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: tmp))
+        } catch { /* 重写失败不致命：内存中的地址已脱敏，下次正常保存会覆盖 */ }
+    }
+
     public func getMeta(_ gid: String) -> TaskMeta? {
         lock.lock(); defer { lock.unlock() }
         return metas[gid]
@@ -114,8 +168,9 @@ public final class TaskStore: @unchecked Sendable {
     }
 
     public func addMeta(_ gid: String, meta: TaskMeta) {
+        let clean = TaskStore.sanitizedURLs(meta)
         lock.lock()
-        metas[gid] = meta
+        metas[gid] = clean
         lock.unlock()
         scheduleSave()
     }
@@ -155,7 +210,7 @@ public final class TaskStore: @unchecked Sendable {
         m.errorMessage = task.errorMessage
         if task.isBt { m.isBt = true }
         if let ih = task.infoHash, !ih.isEmpty { m.infoHash = ih.lowercased() }
-        if m.urls.isEmpty { m.urls = task.urls }
+        if m.urls.isEmpty { m.urls = task.urls.map { URLUserInfo.strippingCredentials($0) } }
         metas[task.gid] = m
         lock.unlock()
         scheduleSave()
@@ -176,7 +231,7 @@ public final class TaskStore: @unchecked Sendable {
         if task.isBt { m.isBt = true }
         m.errorCode = 0
         m.errorMessage = nil
-        if m.urls.isEmpty { m.urls = task.urls }
+        if m.urls.isEmpty { m.urls = task.urls.map { URLUserInfo.strippingCredentials($0) } }
         metas[task.gid] = m
         lock.unlock()
         scheduleSave()
@@ -239,7 +294,7 @@ public final class TaskStore: @unchecked Sendable {
             lock.lock()
             let ordered = metas.values.sorted { $0.addedAt < $1.addedAt }
             lock.unlock()
-            // 落盘一律剥离 Cookie / Authorization，内存里的 metas 不动
+            // 落盘一律剥离 Cookie / Authorization（内存里的 metas 保留），地址里的账号密码连内存副本也不保留
             let data = try TaskStore.encoder.encode(ordered.map { TaskStore.persistedMeta($0) })
             let tmp = destination + ".tmp"
             try data.write(to: URL(fileURLWithPath: tmp))
@@ -284,8 +339,10 @@ public final class TombstoneStore: @unchecked Sendable {
         load()
     }
 
+    /// 哈希前把地址里的账号密码去掉：任务记录里是脱敏地址，aria2 会话里是原始地址，两边要能对上。
     private static func hashOf(_ url: String, _ dir: String?) -> String {
-        let raw = "\(url.trimmingCharacters(in: .whitespaces))|\(dir ?? "")"
+        let normalized = URLUserInfo.strippingCredentials(url.trimmingCharacters(in: .whitespaces))
+        let raw = "\(normalized)|\(dir ?? "")"
         let digest = SHA256.hash(data: Data(raw.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }

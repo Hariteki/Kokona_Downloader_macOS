@@ -19,6 +19,8 @@ final class TestFileServer: @unchecked Sendable {
         var forbidUa: String? = nil
         /// 请求必须携带的头（键为小写头名），缺失或不匹配返回 403。
         var requiredHeaders: [String: String] = [:]
+        /// 需要 HTTP Basic 认证时的期望 Authorization 值（如 "Basic Ym9iOnB3"）；缺失/不符回 401 挑战。
+        var requiredAuthorization: String? = nil
         var status: Int = 200
         var ignoreRangeStart: Bool = false
         var rangeTotalOverride: Int? = nil
@@ -81,7 +83,8 @@ final class TestFileServer: @unchecked Sendable {
                  stallAfterBytes: Int = 0, chunked: Bool = false, forbidUa: String? = nil,
                  status: Int = 200, ignoreRangeStart: Bool = false,
                  rangeTotalOverride: Int? = nil, rangeHeaders: [String: String] = [:],
-                 honorIfRange: Bool = false, requiredHeaders: [String: String] = [:]) {
+                 honorIfRange: Bool = false, requiredHeaders: [String: String] = [:],
+                 requiredAuthorization: String? = nil) {
         lock.lock()
         files[path] = FileSpec(content: content, headers: headers ?? [:],
                                chunkBytes: chunkBytes, chunkDelayMs: chunkDelayMs,
@@ -89,6 +92,7 @@ final class TestFileServer: @unchecked Sendable {
                                ignoreRange: ignoreRange, failRangeStatus: failRangeStatus,
                                stallAfterBytes: stallAfterBytes, chunked: chunked, forbidUa: forbidUa,
                                requiredHeaders: requiredHeaders,
+                               requiredAuthorization: requiredAuthorization,
                                status: status, ignoreRangeStart: ignoreRangeStart,
                                rangeTotalOverride: rangeTotalOverride, rangeHeaders: rangeHeaders,
                                honorIfRange: honorIfRange)
@@ -284,6 +288,11 @@ final class TestFileServer: @unchecked Sendable {
         }
         for (name, expected) in spec.requiredHeaders where headers[name.lowercased()] != expected {
             send(conn, status: 403, headers: [:], body: Data("forbidden".utf8))
+            return
+        }
+        if let expectedAuth = spec.requiredAuthorization, headers["authorization"] != expectedAuth {
+            send(conn, status: 401, headers: ["WWW-Authenticate": "Basic realm=\"test\""],
+                 body: Data("auth required".utf8))
             return
         }
         if spec.status != 200 {

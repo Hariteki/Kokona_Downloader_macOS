@@ -37,8 +37,9 @@ public struct ApiDownloadRequest: Codable, Sendable {
         }
         list.append(contentsOf: urls.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .map { $0.trimmingCharacters(in: .whitespaces) })
+        // 去重时忽略网址里的账号密码：同一地址不同凭据不应被当成多个镜像
         var seen = Set<String>()
-        return list.filter { seen.insert($0).inserted }
+        return list.filter { seen.insert(URLUserInfo.strippingCredentials($0)).inserted }
     }
 }
 
@@ -129,7 +130,8 @@ public struct ApiTaskDto: Codable, Sendable {
         dto.etaSeconds = t.eta.map { Int64($0) }
         dto.filePath = t.filePath
         dto.dir = t.dir
-        dto.urls = t.urls
+        // 本地接口返回前再兜底剥离一次账号密码，保证任何来源的任务对象都不会把凭据带出去
+        dto.urls = t.urls.map { URLUserInfo.strippingCredentials($0) }
         dto.errorMessage = t.errorMessage
         return dto
     }
@@ -635,12 +637,14 @@ public final class ApiServer: @unchecked Sendable {
         for u in urls {
             if u.lowercased().hasPrefix("magnet:") {
                 guard BtHashUtil.fromMagnet(u) != nil else {
-                    return jsonResponse(400, ErrorPayload(error: "bad_request", message: "无效的磁力链接：\(u)"), headers: cors)
+                    let safe = LogSanitizer.redactMagnet(u)
+                    return jsonResponse(400, ErrorPayload(error: "bad_request", message: "无效的磁力链接：\(safe)"), headers: cors)
                 }
                 continue
             }
             if !ApiServer.isSupportedURL(u) {
-                return jsonResponse(400, ErrorPayload(error: "bad_request", message: "不支持的下载地址: \(u)"), headers: cors)
+                // 不回显原始输入：畸形地址里的账号密码无法可靠剥离
+                return jsonResponse(400, ErrorPayload(error: "bad_request", message: "不支持的下载地址（仅支持 http / https / ftp 链接和磁力链接）"), headers: cors)
             }
         }
         if dlReq.connections < 0 || dlReq.connections > TaskParameterLimits.maxConnections {

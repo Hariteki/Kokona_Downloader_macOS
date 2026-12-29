@@ -13,7 +13,8 @@ public enum NewDownloadBatch {
             guard !line.isEmpty, seen.insert(line).inserted else { continue }
             if line.lowercased().hasPrefix("magnet:") {
                 guard BtHashUtil.fromMagnet(line) != nil else {
-                    return ("无效的磁力链接：\(line)", nil)
+                    // 磁力参数里可能有 tracker 密钥或内嵌凭据，错误提示只保留 infohash
+                    return ("无效的磁力链接：\(LogSanitizer.redactMagnet(line))", nil)
                 }
                 magnets.append(line)
                 continue
@@ -21,7 +22,8 @@ public enum NewDownloadBatch {
             guard let url = URL(string: line), let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https" || scheme == "ftp",
                   let host = url.host, !host.isEmpty else {
-                return ("不支持的下载地址：\(line)", nil)
+                // 不回显原始输入：畸形地址里形如 user:pass 的内容无法可靠剥离
+                return ("不支持的下载地址（仅支持 http / https / ftp 链接和磁力链接）", nil)
             }
             normal.append(line)
         }

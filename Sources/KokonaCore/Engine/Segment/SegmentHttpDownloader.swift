@@ -541,6 +541,37 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
 
     // MARK: - 探测与校验
 
+    /// 探测全新任务的首个可用地址：服务器无视 Accept-Encoding 返回压缩内容时先换镜像，所有地址都压缩才报错。
+    private func probeFreshPreferringIdentity(_ opts: SegmentDownloadOptions, ct: CancellationToken) async throws -> ProbeResult {
+        let maxTries = max(1, urls.count)
+        var tried = Set<String>()
+        var lastCompressed: KokonaError?
+        for _ in 0..<maxTries {
+            let url = currentUrl
+            if !tried.insert(url.lowercased()).inserted { break }
+            let resp = try await probeFresh(opts, ct: ct)
+            // 只有成功响应才按压缩拒绝；4xx/5xx 即使带 Content-Encoding 也按原状态码报错（如 403 提示登录）
+            if resp.isSuccess, let compressed = SegmentHttpDownloader.compressedResponseError(resp.headers) {
+                lastCompressed = compressed
+                let hasNext = urls.count > 1
+                log?("[seg] \(LogSanitizer.redactURL(url)) 无视 Accept-Encoding 返回压缩内容（\(resp.headers["content-encoding"] ?? "")）" + (hasNext ? "，尝试下一个地址" : ""))
+                if hasNext {
+                    rotateMirror("返回压缩内容")
+                    continue
+                }
+                throw compressed
+            }
+            // 换到未压缩的镜像后把它提到首位，后续分段/重试都优先用它，不再反复碰压缩地址
+            let chosen = currentUrl
+            if urls.count > 1, let first = urls.first, first.lowercased() != chosen.lowercased() {
+                installUrls([chosen] + urls.filter { $0.lowercased() != chosen.lowercased() })
+            }
+            return resp
+        }
+        if let lastCompressed { throw lastCompressed }
+        return try await probeFresh(opts, ct: ct)
+    }
+
     /// 裸 GET 探测（不带 Range）：临时 5xx 退避重试，连接中途断开也在同地址重试，多镜像逐个轮转。
     private func probeFresh(_ opts: SegmentDownloadOptions, ct: CancellationToken) async throws -> ProbeResult {
         var lastError: Error?
@@ -605,6 +636,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
             req.httpMethod = "GET"
             let result = try await HttpProbe.probeHeaders(req, timeoutSeconds: 20, ct: ct)
             if result.statusCode == 206 {
+                // 206 带压缩编码：isValidPartialHeaders 会判为无效，按"不支持分段"回退单连接 200
                 let valid = SegmentHttpDownloader.isValidPartialHeaders(result.headers, start: 0, endExclusive: 1, total: total)
                 let sameVersion = matchesPinnedVersion(result.headers)
                 if valid && sameVersion { return true }
@@ -614,7 +646,9 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                 return false
             }
             if result.statusCode == 200 {
-                // 服务器忽略 Range 回整包：总长与版本仍一致才允许退回单连接，否则按远端变化处理。
+                // 服务器忽略 Range 回整包：压缩内容按“不可分段”处理（单连接 200 若仍压缩会在普通下载里明确报错）
+                if !HttpProbe.isIdentityEncoded(result.headers) { return false }
+                // 总长与版本仍一致才允许退回单连接，否则按远端变化处理。
                 if fullResponseCanReusePrefix(result.headers, total: total) {
                     return false
                 }
@@ -661,6 +695,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
             let cancelObs = ct.addCancelObserver { session.cancel() }
             defer { ct.removeCancelObserver(cancelObs); session.finish() }
             let headers = session.headers
+            guard HttpProbe.isIdentityEncoded(headers) else { return nil }
             if session.statusCode == 206 {
                 guard SegmentHttpDownloader.isValidPartialHeaders(headers, start: 0, endExclusive: length, total: chunks.totalLengthValue),
                       matchesPinnedVersion(headers) else { return nil }
@@ -695,6 +730,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
 
     /// 整理续传探测结果：206 要求响应头自洽，200 把 Content-Length 当总长；其它状态返回 nil，别把错误页长度当新总长。
     private static func resumeProbeSummary(_ probe: ProbeResult) -> (etag: String?, lastModified: String?, total: Int64)? {
+        guard HttpProbe.isIdentityEncoded(probe.headers) else { return nil }
         switch probe.statusCode {
         case 206:
             guard let total = parseContentRangeLength(probe.headers["content-range"]), total > 0,
@@ -712,6 +748,13 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         if let s = state.etag, !s.isEmpty, let n = now.etag, !n.isEmpty, s != n { return true }
         if let s = state.lastModified, !s.isEmpty, let n = now.lastModified, !n.isEmpty, s != n { return true }
         return false
+    }
+
+    /// 只接受未压缩的原始响应：我们按偏移写盘，任何压缩编码都会让长度与解压后的正文对不上。
+    static func compressedResponseError(_ headers: [String: String]) -> KokonaError? {
+        guard !HttpProbe.isIdentityEncoded(headers) else { return nil }
+        let encoding = headers["content-encoding"]?.trimmingCharacters(in: .whitespaces) ?? ""
+        return KokonaError.http("服务器没有按请求返回原始内容，而是返回了压缩内容（Content-Encoding: \(encoding)），为避免文件被截断已停止下载。请更换下载源或联系站点管理员")
     }
 
     /// 响应里的 ETag / Last-Modified 要与初始探测固定的一致；初始没提供的校验器不参与比较。
@@ -734,9 +777,10 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         return true
     }
 
-    /// 200 整包能否沿用旧前缀：总长与版本要匹配，且至少有一个可信证据（Content-Length 或固定过校验器），防止把错误页写进断点。
+    /// 200 整包能否沿用旧前缀：必须是未压缩内容，总长与版本要匹配，且至少有一个可信证据（Content-Length 或固定过校验器），防止把错误页写进断点。
     private func fullResponseCanReusePrefix(_ headers: [String: String], total: Int64) -> Bool {
-        guard SegmentHttpDownloader.fullResponseMatchesTotal(headers, total: total), matchesPinnedVersion(headers) else { return false }
+        guard HttpProbe.isIdentityEncoded(headers),
+              SegmentHttpDownloader.fullResponseMatchesTotal(headers, total: total), matchesPinnedVersion(headers) else { return false }
         let hasLength = !(headers["content-length"]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
         let pinned = validators()
         let hasEtag = !((pinned.etag ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
@@ -849,10 +893,10 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         var fresh = true
 
         if let loaded = SegmentHttpDownloader.tryLoadState(statePath), FileManager.default.fileExists(atPath: part),
-           urls.contains(where: { $0.lowercased() == loaded.url.lowercased() }), loaded.totalLength > 0 {
+           urls.contains(where: { URLUserInfo.sameIgnoringCredentials($0.lowercased(), loaded.url.lowercased()) }), loaded.totalLength > 0 {
             state = loaded
             // 续传优先沿用状态里的地址，免得失效主地址的错误页被当成远端变化而清掉断点。
-            if let idx = urls.firstIndex(where: { $0.lowercased() == loaded.url.lowercased() }), idx > 0 {
+            if let idx = urls.firstIndex(where: { URLUserInfo.sameIgnoringCredentials($0.lowercased(), loaded.url.lowercased()) }), idx > 0 {
                 promoteUrl(at: idx)
             }
             total = loaded.totalLength
@@ -870,6 +914,11 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                     target = loaded.filePath
                 }
             }
+        }
+
+        // 旧版本的状态文件可能残留带账号密码的地址：继续/续传时顺手原地脱敏
+        if FileManager.default.fileExists(atPath: statePath) {
+            SegmentHttpDownloader.scrubCredentialsInStateFile(statePath)
         }
 
         // 已取消就别再打开断点文件，免得销毁流程之外又占用 fd 和定时器。
@@ -1189,7 +1238,9 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
             try await runFtpAsync(opts, part: part, statePath: statePath, progress: progress, ct: ct)
             return
         }
-        let resp = try await probeFresh(opts, ct: ct)
+        // 服务器无视 Accept-Encoding: identity 仍返回压缩内容时，这里会先换镜像，全部压缩则直接报错：
+        // 系统会自动解压，压缩长度与正文对不上，宁可停下也绝不能把截断的文件当成功（见实测 S-01）。
+        let resp = try await probeFreshPreferringIdentity(opts, ct: ct)
         guard resp.isSuccess else {
             let needsLogin = (resp.statusCode == 401 || resp.statusCode == 403) && !hasCookieHeader(opts)
             let hint = needsLogin ? "（该站点可能需要登录。若这是浏览器扩展接管的下载：请点扩展图标 →「授权访问网站」，否则转发时不会带上登录 Cookie）" : ""
@@ -1286,6 +1337,10 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         guard session.statusCode == 200 else {
             session.cancel()
             throw KokonaError.http("HTTP \(session.statusCode)")
+        }
+        if let compressed = SegmentHttpDownloader.compressedResponseError(session.headers) {
+            session.cancel()
+            throw compressed
         }
         guard matchesPinnedVersion(session.headers) else {
             session.cancel()
@@ -1615,6 +1670,14 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                 chunks.release(segId)
                 return
             }
+            if let compressed = SegmentHttpDownloader.compressedResponseError(session.headers) {
+                ct.removeCancelObserver(cancelObs)
+                session.cancel()
+                session.finish()
+                chunks.release(segId)
+                recordFatal(compressed, ct: ct)
+                return
+            }
             // 已知长度的普通 GET 也会重新发起请求，不能按探测时的旧分段边界截取新正文。
             guard HttpProbe.contentLength(session.headers) == chunks.totalLengthValue,
                   matchesPinnedVersion(session.headers) else {
@@ -1653,6 +1716,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                 let cancelObs = ct.addCancelObserver { session.cancel() }
                 defer { ct.removeCancelObserver(cancelObs); session.finish() }
                 if session.statusCode == 206 {
+                    let compressed = SegmentHttpDownloader.compressedResponseError(session.headers)
                     let headersValid = SegmentHttpDownloader.isValidPartialHeaders(session.headers, start: start,
                                                                                 endExclusive: endExclusive,
                                                                                 total: chunks.totalLengthValue)
@@ -1667,6 +1731,21 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                         log?("[seg] \(LogSanitizer.redactURL(url)) 返回 206 但版本标识与固定版本不一致，按远端变化处理")
                         chunks.release(segId)
                         markRemoteChanged("206 响应版本标识与固定版本不一致", ct: ct)
+                        return
+                    }
+                    if let compressed {
+                        // 当前固定地址（正在用的主地址）返回压缩内容：立即报明确错误，绝不写入
+                        if isPinnedURL {
+                            session.cancel()
+                            chunks.release(segId)
+                            recordFatal(compressed, ct: ct)
+                            return
+                        }
+                        // 其它镜像返回压缩只是坏镜像：还有别的地址就换下一个，不误杀本来正常的下载
+                        log?("[seg] 镜像 \(LogSanitizer.redactURL(url)) 返回 206 带压缩编码，换下一个地址")
+                        if !lastTry { continue }
+                        countIfIncomplete(segId)
+                        chunks.release(segId)
                         return
                     }
                     log?("[seg] \(LogSanitizer.redactURL(url)) 返回 206 但 Content-Range/Content-Length/Content-Encoding 或版本标识与请求不符")
@@ -1695,6 +1774,19 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
                     }
                 }
                 if session.statusCode == 200 {
+                    if let compressed = SegmentHttpDownloader.compressedResponseError(session.headers) {
+                        if isPinnedURL {
+                            session.cancel()
+                            chunks.release(segId)
+                            recordFatal(compressed, ct: ct)
+                            return
+                        }
+                        log?("[seg] 镜像 \(LogSanitizer.redactURL(url)) 返回 200 带压缩编码，换下一个地址")
+                        if !lastTry { continue }
+                        countIfIncomplete(segId)
+                        chunks.release(segId)
+                        return
+                    }
                     if fullResponseCanReusePrefix(session.headers, total: chunks.totalLengthValue) {
                         // 服务器忽略 Range 但仍是同一版本：跳过已写前缀，回退为单连接。
                         rangesSupported = false
@@ -1937,7 +2029,8 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
             runtimeLock.withLock { _headDigest = digest; _headDigestLength = HeadDigest.prefixBytes }
         }
         var st = SegmentStateFile()
-        st.url = currentUrl
+        // 断点状态文件只记脱敏后的地址，账号密码不落盘；续传匹配时忽略凭据
+        st.url = URLUserInfo.strippingCredentials(currentUrl)
         st.filePath = filePath ?? ""
         st.totalLength = chunks.totalLengthValue
         st.rangesSupported = rangesSupported
@@ -2045,11 +2138,27 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
         do {
             guard FileManager.default.fileExists(atPath: path) else { return nil }
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
-            let st = try JSONDecoder().decode(SegmentStateFile.self, from: data)
+            var st = try JSONDecoder().decode(SegmentStateFile.self, from: data)
             guard st.totalLength > 0, !st.segments.isEmpty else { return nil }
             guard ChunkTable.validateSegments(st.segments, totalLength: st.totalLength) else { return nil }
+            st.url = URLUserInfo.strippingCredentials(st.url)
             return st
         } catch { return nil }
+    }
+
+    /// 旧版本可能把带账号密码的地址写进了状态文件：读到就原地脱敏重写，其余字段原样保留；损坏/非法文件不动。
+    public static func scrubCredentialsInStateFile(_ path: String) {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            var st = try JSONDecoder().decode(SegmentStateFile.self, from: data)
+            guard URLUserInfo.hasCredentials(st.url) else { return }
+            guard st.totalLength > 0, !st.segments.isEmpty,
+                  ChunkTable.validateSegments(st.segments, totalLength: st.totalLength) else { return }
+            st.url = URLUserInfo.strippingCredentials(st.url)
+            let out = try JSONEncoder().encode(st)
+            try out.write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch { /* 文件损坏或不完整就保持原样 */ }
     }
 
     private func stopPeriodicFlush() {
@@ -2374,10 +2483,7 @@ public final class SegmentHttpDownloader: @unchecked Sendable {
     /// 校验 206 响应头：Content-Range、Content-Length 要与请求一致，Content-Encoding 必须是 identity（或缺省）。
     private static func isValidPartialHeaders(_ headers: [String: String], start: Int64, endExclusive: Int64,
                                               total: Int64) -> Bool {
-        if let encoding = headers["content-encoding"]?.trimmingCharacters(in: .whitespaces).lowercased(),
-           !encoding.isEmpty, encoding != "identity" {
-            return false
-        }
+        guard HttpProbe.isIdentityEncoded(headers) else { return false }
         guard let cr = parseContentRange(headers["content-range"]) else { return false }
         let expectedEnd = endExclusive - 1
         guard expectedEnd >= start, cr.start == start, cr.end == expectedEnd, cr.total == total else { return false }
